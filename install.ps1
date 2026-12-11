@@ -78,8 +78,20 @@ Say "  بايثون: $python"
 New-Item -ItemType Directory -Force -Path $Path | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $Path "data") | Out-Null
 
-$names = @("mizan.py", "mizan_media.py", "mizan_audio.py", "mizan_metrics.py",
-           "mizan_refs.py", "mizan_report.py", "run.bat", "README.md", "install.ps1")
+# كل ملفات .py بتتنسخ، مش ليستة مكتوبة بإيد: لو اتضاف موديول جديد
+# بيتنسخ لوحده ومش ممكن التثبيت يطلع أداة ناقصة.
+function Copy-Tool($source) {
+    $count = 0
+    Get-ChildItem -Path $source -Filter "*.py" -File -ErrorAction SilentlyContinue | ForEach-Object {
+        Copy-Item -Force $_.FullName (Join-Path $Path $_.Name)
+        $count++
+    }
+    foreach ($extra in @("run.bat", "README.md", "install.ps1", ".gitignore")) {
+        $from = Join-Path $source $extra
+        if (Test-Path $from) { Copy-Item -Force $from (Join-Path $Path $extra); $count++ }
+    }
+    return $count
+}
 
 $here = $null
 try { if ($MyInvocation.MyCommand.Path) { $here = Split-Path -Parent $MyInvocation.MyCommand.Path } } catch { }
@@ -87,10 +99,7 @@ try { if ($MyInvocation.MyCommand.Path) { $here = Split-Path -Parent $MyInvocati
 $copied = 0
 if ($here -and (Test-Path (Join-Path $here "mizan.py"))) {
     Say "  بينسخ من الفولدر اللي جنبه: $here"
-    foreach ($name in $names) {
-        $from = Join-Path $here $name
-        if (Test-Path $from) { Copy-Item -Force $from (Join-Path $Path $name); $copied++ }
-    }
+    $copied = Copy-Tool $here
 } elseif ($Offline) {
     Fail "وضع -Offline ومفيش ملفات الأداة جانب install.ps1. الفولدر لازم يكون فيه mizan.py وباقي الملفات."
 } else {
@@ -104,10 +113,7 @@ if ($here -and (Test-Path (Join-Path $here "mizan.py"))) {
     Expand-Archive -Path $zip -DestinationPath $tmp -Force
     $src = Get-ChildItem $tmp -Directory | Where-Object { Test-Path (Join-Path $_.FullName "mizan.py") } | Select-Object -First 1
     if (-not $src) { Fail "الملف اللي نزل مش فيه mizan.py." }
-    foreach ($name in $names) {
-        $from = Join-Path $src.FullName $name
-        if (Test-Path $from) { Copy-Item -Force $from (Join-Path $Path $name); $copied++ }
-    }
+    $copied = Copy-Tool $src.FullName
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 Say "  اتنسخ $copied ملف"
@@ -172,6 +178,35 @@ if ((Test-Path $ffmpeg) -and (Test-Path $ffprobe)) {
     }
 }
 
+# ---------------------------------------------------------------- 3b. yt-dlp
+$ytdlp = Join-Path $Path "yt-dlp.exe"
+$bundledYt = if ($here) { Join-Path $here "yt-dlp.exe" } else { $null }
+if (Test-Path $ytdlp) {
+    Say "  yt-dlp: موجود"
+} elseif ($bundledYt -and (Test-Path $bundledYt)) {
+    Copy-Item -Force $bundledYt $ytdlp
+    Say "  yt-dlp: اتنسخ من الفولدر اللي جنبه"
+} elseif ($Offline) {
+    Say "  yt-dlp: مش موجود (وضع -Offline). الملفات شغالة، قراءة الروابط لأ."
+} else {
+    try {
+        Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile $ytdlp -UseBasicParsing
+        Say "  yt-dlp: اتنزّل"
+    } catch {
+        Say "  yt-dlp: مش قادر ينزّله. الملفات شغالة، قراءة الروابط لأ."
+    }
+}
+
+if (Test-Path $ytdlp) {
+    try {
+        $ver = & $ytdlp --version 2>&1
+        if ($LASTEXITCODE -eq 0 -and "$ver".Trim()) { Say "  yt-dlp: بيشتغل ($("$ver".Trim()))" }
+        else { Say "  yt-dlp: الملف موجود بس مش بيشتغل. الملفات شغالة، قراءة الروابط لأ." }
+    } catch {
+        Say "  yt-dlp: الملف موجود بس مش بيشتغل. الملفات شغالة، قراءة الروابط لأ."
+    }
+}
+
 # ---------------------------------------------------------------- 4. الفحص
 Say ""
 Say "  بيفحص نفسه..."
@@ -200,7 +235,8 @@ if (-not $NoPath) {
 
 Say ""
 Say "خلص. من أي تيرمنال جديد:"
-Say "  mizan refs add `"D:\refs`" --name @حساب    (فيديوهات المرجع)"
+Say "  mizan discover                            (يبني مكتبة المراجع بنفسه)"
+Say "  mizan refs add `"D:\refs`" --name @حساب    (أو مراجع بإيدك)"
 Say "  mizan compare `"D:\video.mp4`"              (أرقامك جانب المراجع)"
 Say "  mizan report  `"D:\video.mp4`" --open       (تقرير HTML)"
 exit 0
