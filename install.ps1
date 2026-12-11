@@ -233,10 +233,21 @@ if (-not $NoPath) {
     }
 }
 
+# ---------------------------------------------------------------- 6. التحديث التلقائي
+# الجدولة آخر حاجة، ومحاوطة: لو فشلت، التنصيب بيكمل. الملفات اللي اتركبت أهم.
+try {
+    $auto = & $python (Join-Path $Path "mizan.py") autoupdate enable 2>&1
+    $auto | ForEach-Object { Write-Host "    $_" }
+    if ($LASTEXITCODE -ne 0) { Say "  الملفات اتركبت، التحديث التلقائي لأ." }
+} catch {
+    Say "  الملفات اتركبت، التحديث التلقائي لأ."
+}
+
 Say ""
 Say "خلص. من أي تيرمنال جديد:"
 Say "  mizan discover                            (يبني مكتبة المراجع بنفسه)"
 Say "  mizan refs add `"D:\refs`" --name @حساب    (أو مراجع بإيدك)"
 Say "  mizan compare `"D:\video.mp4`"              (أرقامك جانب المراجع)"
 Say "  mizan report  `"D:\video.mp4`" --open       (تقرير HTML)"
+Say "  mizan autoupdate status                   (التحديث الأسبوعي شغال ولا لأ)"
 exit 0
