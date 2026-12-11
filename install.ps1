@@ -251,6 +251,26 @@ try {
     Say "  الملفات اتركبت، التشغيل الدايم لأ."
 }
 
+# ---------------------------------------------------------------- 7. أول بناء للمكتبة
+# بيبدأ في الخلفية فورًا: التنصيب مبيستناهوش، ومفيش نافذة بتفضل مفتوحة.
+# لو فشل، التنصيب بيكمل — المكتبة هتبني نفسها في أول دخول أو يوم الأحد.
+try {
+    $firstOut = Join-Path $Path "data\first-build.log"
+    $firstErr = Join-Path $Path "data\first-build.err.log"
+    $scriptPath = Join-Path $Path "mizan.py"
+    $buildArgs = @("`"$scriptPath`"", "discover", "--auto")
+    try {
+        Start-Process -FilePath $python -ArgumentList $buildArgs -WorkingDirectory $Path `
+            -WindowStyle Hidden -RedirectStandardOutput $firstOut `
+            -RedirectStandardError $firstErr -ErrorAction Stop | Out-Null
+    } catch {
+        Start-Process -FilePath $python -ArgumentList $buildArgs -WorkingDirectory $Path | Out-Null
+    }
+    Say "  المكتبة بتبني نفسها في الخلفية. أول تقرير هيبقى فيه مقارنة لما تخلص."
+} catch {
+    Say "  الملفات اتركبت، بناء المكتبة لأ."
+}
+
 Say ""
 Say "خلص. من أي تيرمنال جديد:"
 Say "  mizan discover                            (يبني مكتبة المراجع بنفسه)"
