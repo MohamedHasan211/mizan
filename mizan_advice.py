@@ -27,6 +27,7 @@ CHANGES = {
 }
 
 MIN_OUTSIDE = 0.15     # how far outside the range, as a share of the range width
+MIN_SHARE = 0.02       # and at least 2% of the number itself, or it is measurement noise
 
 
 def _pair(metrics):
@@ -73,6 +74,8 @@ def build(metrics, rows, mode, limit=5):
             continue
         if gap / scale < MIN_OUTSIDE:
             continue
+        if abs(band["median"]) and gap < MIN_SHARE * abs(band["median"]):
+            continue
         candidates.append({
             "key": key,
             "label": row["label"],
@@ -117,4 +120,59 @@ def render(line):
 
 def header():
     return ("التوصية دي محسوبة من فروقك عن مدى فيديوهات المرجع بتاعتك، "
-            "من أكبر فرق لأصغر فرق. مش حكم على الفيديو، ومفيش فيها رقم مستهدف من عندنا.")
+            "من أكبر فرق لأصغر فرق. مش حكم على الفيديو، ومفيش فيها رقم مستهدف من عندنا. "
+            "والفرق لازم يبقى ٢٪ من الرقم نفسه على الأقل، لأن أقل من كده ضجة قياس مش فرق.")
+
+def strengths(rows, mode, limit=6):
+    """Numbers of his that sit inside the reference range. Facts, not praise.
+
+    Nothing here says a number is good. It says his number is inside the range
+    his own reference videos produce, which is a statement about distance, not
+    about quality. With fewer than three references there is no range to be
+    inside of, and the function says so instead of inventing one.
+    """
+    if mode != "full":
+        return [], ("مقارنة الأرقام بمدى المراجع محتاجة تلات مراجع على الأقل. "
+                    "اللي تحت أرقامك انت، ومفيش حكم عليها من غير مراجع.")
+    items = []
+    for row in rows:
+        band = row.get("band")
+        if not band or band["max"] <= band["min"]:
+            continue
+        mine = float(row["mine"])
+        if mine < band["min"] or mine > band["max"]:
+            continue
+        width = band["max"] - band["min"]
+        items.append({
+            "key": row["key"],
+            "label": row["label"],
+            "unit": row["unit"],
+            "digits": row["digits"],
+            "mine": row["mine"],
+            "min": band["min"],
+            "max": band["max"],
+            "median": band["median"],
+            "centrality": abs(mine - band["median"]) / width,
+        })
+    items.sort(key=lambda item: item["centrality"])
+    return items[:limit], None
+
+
+def render_strength(item):
+    """One strength line as text: his number, the range, and that it sits inside."""
+    d = item["digits"]
+    return ("%s: عندك %s · المراجع من %s لـ %s · رقمك جوه المدى" % (
+        item["label"], _with_unit(item["mine"], item["unit"], d),
+        _num(item["min"], d), _num(item["max"], d)))
+
+
+def recurring(lines, counts, total):
+    """Which of today's gaps also showed up in his recent videos."""
+    out = {}
+    if not total:
+        return out
+    for line in lines:
+        seen = counts.get((line["key"], line["direction"]), 0)
+        if seen:
+            out[line["key"]] = (seen, total)
+    return out
