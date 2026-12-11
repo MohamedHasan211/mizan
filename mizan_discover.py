@@ -14,6 +14,7 @@ import os
 import tempfile
 import shutil
 
+import mizan_autoupdate
 import mizan_metrics
 import mizan_net
 import mizan_refs
@@ -34,6 +35,14 @@ DEFAULT_CONFIG = {
         "ريادة أعمال مصر",
         "بيع بالاحتراف",
         "تطوير البيزنس",
+        # نفس المجال، بس بالشكل اللي بيتقاس: فيديوهات قصيرة طولية.
+        # من غير دول، البحث بيرجّع محاضرات ٢٠ دقيقة وكلها بتتخطى بفلتر المدة،
+        # فالمكتبة تفضل فاضية للأبد.
+        "شورت مبيعات",
+        "مبيعات shorts",
+        "نصيحة بيع قصيرة",
+        "تدريب مبيعات قصير",
+        "نصيحة بزنس قصيرة",
     ],
     "min_views": 20000,
     "min_duration": 10,
@@ -175,6 +184,22 @@ def screen(candidates, config, known_ids, today=None):
     return kept, rejected
 
 
+def _ref_key(ref):
+    """What makes two stored references the same one."""
+    return (ref.get("source_url") or ref.get("path")
+            or "%s|%s" % (ref.get("name"), ref.get("file")))
+
+
+def _save_merged(data):
+    """Save without dropping a reference that appeared while this run was measuring."""
+    current = mizan_refs.load()
+    have = {_ref_key(ref) for ref in data["refs"]}
+    for ref in current["refs"]:
+        if _ref_key(ref) not in have:
+            data["refs"].append(ref)
+    mizan_refs.save(data)
+
+
 def run(config, cookies=None, log=print, today=None, measure=mizan_metrics.measure):
     """Search every query, screen, measure what survives, store it with provenance."""
     today = today or datetime.date.today()
@@ -182,12 +207,14 @@ def run(config, cookies=None, log=print, today=None, measure=mizan_metrics.measu
     known = {ref.get("video_id") for ref in data["refs"] if ref.get("video_id")}
     seen = set()
     pool, rejected = [], []
+    searches_ok = 0
     for query in config["queries"]:
         try:
             found = search(query, config["per_query"], cookies=cookies)
         except mizan_net.NetError as exc:
             log("  بحث فشل (%s): %s" % (query, exc))
             continue
+        searches_ok += 1
         log("  %s: %d نتيجة" % (query, len(found)))
         for candidate in found:
             if candidate["id"] in seen:
@@ -249,10 +276,55 @@ def run(config, cookies=None, log=print, today=None, measure=mizan_metrics.measu
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
+    if not searches_ok and not added:
+        # every search failed: this is not a refresh, so nothing on disk changes.
+        log("  كل عمليات البحث فشلت — مفيش حاجة اتكتبت.")
+        return {"added": [], "rejected": rejected, "found": len(pool), "kept": len(kept),
+                "searches_ok": 0, "saved": False}
     data["last_run"] = today.isoformat()
     data["config"] = {k: config[k] for k in ("niche", "min_views", "max_duration", "queries")}
-    mizan_refs.save(data)
-    return {"added": added, "rejected": rejected, "found": len(pool), "kept": len(kept)}
+    _save_merged(data)
+    return {"added": added, "rejected": rejected, "found": len(pool), "kept": len(kept),
+            "searches_ok": searches_ok, "saved": True}
+
+
+def auto_refresh(config=None, log=print, today=None, force=False,
+                 measure=mizan_metrics.measure):
+    """The unattended entry point: never prompts, always leaves a record.
+
+    Three outcomes and no others:
+      not_due -- the library is younger than the refresh window, nothing was tried
+      nothing -- it searched, nothing new passed the gates, the library is unchanged
+      failed  -- every search failed, so nothing was written at all
+    Adding is the only thing that changes the library. Nothing here removes a
+    reference, ever.
+    """
+    config = config or load_config()
+    today = today or datetime.date.today()
+    before = len(mizan_refs.load()["refs"])
+    due, message = due_for_refresh(config.get("refresh_days", 7), today=today)
+    log("mizan discover --auto — %s" % message)
+    if not due and not force:
+        mizan_autoupdate.record("not_due", 0, before, message)
+        return {"state": "not_due", "added": [], "before": before, "after": before,
+                "note": message, "searches_ok": 0}
+    result = run(config, log=log, today=today, measure=measure)
+    after = len(mizan_refs.load()["refs"])
+    added = len(result["added"])
+    if not result["searches_ok"]:
+        state, note = "failed", "كل عمليات البحث فشلت. المكتبة زي ما هي."
+    elif added:
+        state, note = "added", "اتضاف %d مرجع جديد." % added
+    elif [r for r in result["rejected"] if r[1] in ("fetch", "measure")]:
+        state = "failed"
+        note = ("%d فيديو عدّى الفلتر والتحميل أو القياس فشل. المكتبة زي ما هي."
+                % len([r for r in result["rejected"] if r[1] in ("fetch", "measure")]))
+    else:
+        state, note = "nothing", "مفيش جديد عدّى الفلتر. المكتبة زي ما هي."
+    mizan_autoupdate.record(state, added, after, note)
+    log("  النتيجة: %s — %s" % (state, note))
+    return {"state": state, "added": result["added"], "before": before, "after": after,
+            "rejected": result["rejected"], "note": note, "searches_ok": result["searches_ok"]}
 
 
 def due_for_refresh(days=7, today=None):
