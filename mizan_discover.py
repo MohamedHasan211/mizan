@@ -1,0 +1,305 @@
+"""mizan_discover -- building the reference library without him typing anything.
+
+It searches the niche, keeps the videos that actually get watched, measures them,
+and records where each one came from. "Performing" is a number here, not an
+opinion: a video is kept when it clears the view and duration gates in the
+config, and the library is ordered by views per day since upload.
+
+A reference is a video that works in the niche. That is not the same as a video
+that is well made, and nothing in the tool calls it best practice.
+"""
+import datetime
+import json
+import os
+import tempfile
+import shutil
+
+import mizan_metrics
+import mizan_net
+import mizan_refs
+
+# The brief: he sells sales and business training to an Egyptian Arabic audience
+# under the Rakza brand. These queries are the starting point; the file on disk
+# can be edited without touching the code.
+DEFAULT_CONFIG = {
+    "niche": "تدريب مبيعات وبزنس لجمهور مصري",
+    "queries": [
+        "استراتيجيات البيع",
+        "تدريب مبيعات",
+        "فن البيع",
+        "ازاي تبيع",
+        "مهارات البيع",
+        "كورس مبيعات",
+        "تدريب بزنس",
+        "ريادة أعمال مصر",
+        "بيع بالاحتراف",
+        "تطوير البيزنس",
+    ],
+    "min_views": 20000,
+    "min_duration": 10,
+    "max_duration": 180,
+    "per_query": 8,
+    "max_total": 24,
+    "max_age_days": 540,
+    "vertical_only": True,
+    "refresh_days": 7,
+}
+
+REJECT_TEXT = {
+    "duration": "مدة مش في المدى",
+    "views": "مشاهدات أقل من الحد",
+    "age": "أقدم من المسموح",
+    "duplicate": "متكرر",
+    "fetch": "التحميل فشل",
+    "measure": "القياس فشل",
+    "horizontal": "مش طولي",
+}
+
+
+def config_path():
+    return os.path.join(mizan_refs.data_dir(), "niche.json")
+
+
+def load_config(path=None):
+    path = path or config_path()
+    config = dict(DEFAULT_CONFIG)
+    if os.path.isfile(path):
+        with open(path, "r", encoding="utf-8") as fh:
+            try:
+                stored = json.load(fh)
+            except ValueError:
+                stored = {}
+        config.update({k: v for k, v in stored.items() if v is not None})
+    else:
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(config, fh, ensure_ascii=False, indent=1)
+        except OSError:
+            pass
+    return config
+
+
+def _upload_date(entry):
+    stamp = entry.get("upload_date")
+    if stamp and len(str(stamp)) == 8:
+        try:
+            return datetime.date(int(stamp[:4]), int(stamp[4:6]), int(stamp[6:8]))
+        except ValueError:
+            return None
+    ts = entry.get("timestamp")
+    if ts:
+        try:
+            return datetime.date.fromtimestamp(float(ts))
+        except (ValueError, OSError, OverflowError):
+            return None
+    return None
+
+
+def _views(entry):
+    for key in ("view_count", "views"):
+        value = entry.get(key)
+        if isinstance(value, (int, float)) and value > 0:
+            return int(value)
+    return None
+
+
+def search(query, limit, cookies=None):
+    """One search, straight through yt-dlp's own search extractor."""
+    cmd = mizan_net.find_ytdlp()
+    if not cmd:
+        raise mizan_net.NetError("yt-dlp مش موجود. شغّل install.ps1 تاني.")
+    import subprocess
+    args = cmd + ["-J", "--flat-playlist", "ytsearch%d:%s" % (limit, query)]
+    args += mizan_net._common(cookies)
+    proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
+    if proc.returncode != 0:
+        raise mizan_net.NetError(mizan_net._explain(proc.stderr.decode("utf-8", "replace"),
+                                                    "https://www.youtube.com"))
+    try:
+        data = json.loads(proc.stdout.decode("utf-8", "replace"))
+    except ValueError:
+        raise mizan_net.NetError("رد غير مفهوم من البحث.")
+    out = []
+    for entry in data.get("entries") or []:
+        if not entry:
+            continue
+        title = "".join(ch for ch in (entry.get("title") or "") if ch.isprintable())[:120]
+        out.append({
+            "id": entry.get("id") or "",
+            "title": title,
+            "url": entry.get("url") or entry.get("webpage_url") or "",
+            "duration": entry.get("duration"),
+            "views": _views(entry),
+            "upload_date": _upload_date(entry),
+            "channel": "".join(ch for ch in (entry.get("channel") or entry.get("uploader") or "")
+                               if ch.isprintable())[:80],
+            "query": query,
+        })
+    return out
+
+
+def score(candidate, today=None):
+    """Views per day since upload. Higher means it keeps getting watched."""
+    today = today or datetime.date.today()
+    views = candidate.get("views") or 0
+    uploaded = candidate.get("upload_date")
+    if not uploaded:
+        return float(views) / 365.0
+    days = max(1, (today - uploaded).days)
+    return float(views) / days
+
+
+def screen(candidates, config, known_ids, today=None):
+    """Split candidates into kept and rejected, with the reason written down."""
+    today = today or datetime.date.today()
+    kept, rejected = [], []
+    for candidate in candidates:
+        reason = None
+        duration = candidate.get("duration")
+        if duration is not None:
+            if duration < config["min_duration"] or duration > config["max_duration"]:
+                reason = "duration"
+        if reason is None and (candidate.get("views") or 0) < config["min_views"]:
+            reason = "views"
+        if reason is None and candidate.get("upload_date"):
+            if (today - candidate["upload_date"]).days > config["max_age_days"]:
+                reason = "age"
+        if reason is None and candidate["id"] and candidate["id"] in known_ids:
+            reason = "duplicate"
+        if reason:
+            rejected.append((candidate, reason))
+            continue
+        candidate["score"] = round(score(candidate, today), 1)
+        kept.append(candidate)
+    kept.sort(key=lambda item: item["score"], reverse=True)
+    return kept, rejected
+
+
+def run(config, cookies=None, log=print, today=None, measure=mizan_metrics.measure):
+    """Search every query, screen, measure what survives, store it with provenance."""
+    today = today or datetime.date.today()
+    data = mizan_refs.load()
+    known = {ref.get("video_id") for ref in data["refs"] if ref.get("video_id")}
+    seen = set()
+    pool, rejected = [], []
+    for query in config["queries"]:
+        try:
+            found = search(query, config["per_query"], cookies=cookies)
+        except mizan_net.NetError as exc:
+            log("  بحث فشل (%s): %s" % (query, exc))
+            continue
+        log("  %s: %d نتيجة" % (query, len(found)))
+        for candidate in found:
+            if candidate["id"] in seen:
+                continue
+            seen.add(candidate["id"])
+            pool.append(candidate)
+    kept, screened_out = screen(pool, config, known, today)
+    rejected.extend(screened_out)
+    kept = kept[:config["max_total"]]
+
+    added = []
+    for candidate in kept:
+        work = tempfile.mkdtemp(prefix="mizan-ref-")
+        try:
+            log("  بيقيس: %s" % (candidate["title"][:60] or candidate["id"]))
+            try:
+                path = mizan_net.fetch(candidate["url"], work, cookies=cookies)
+            except mizan_net.NetError as exc:
+                rejected.append((candidate, "fetch"))
+                log("    اتخطى: %s" % exc)
+                continue
+            try:
+                metrics = measure(path)
+            except Exception as exc:                        # noqa: BLE001
+                rejected.append((candidate, "measure"))
+                log("    اتخطى: القياس فشل (%s)" % exc)
+                continue
+            if config.get("vertical_only") and metrics["height"] <= metrics["width"]:
+                rejected.append((candidate, "horizontal"))
+                log("    اتخطى: مش طولي (%dx%d)" % (metrics["width"], metrics["height"]))
+                continue
+            metrics["file"] = candidate["title"] or candidate["id"]
+            metrics["source_url"] = candidate["url"]
+            metrics["site"] = "YouTube"
+            metrics["downloaded"] = True
+            ref = {
+                "name": "@%s" % (candidate["channel"] or "اكتشاف"),
+                "path": "",
+                "source_url": candidate["url"],
+                "video_id": candidate["id"],
+                "file": metrics["file"],
+                "size": metrics.get("size_mb", 0),
+                "mtime": 0,
+                "metrics": metrics,
+                "provenance": {
+                    "query": candidate["query"],
+                    "discovered_at": today.isoformat(),
+                    "platform": "YouTube",
+                    "channel": candidate["channel"],
+                    "views": candidate["views"],
+                    "upload_date": candidate["upload_date"].isoformat()
+                    if candidate["upload_date"] else None,
+                    "score_views_per_day": candidate["score"],
+                },
+            }
+            data["refs"].append(ref)
+            added.append(ref)
+            known.add(candidate["id"])
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    data["last_run"] = today.isoformat()
+    data["config"] = {k: config[k] for k in ("niche", "min_views", "max_duration", "queries")}
+    mizan_refs.save(data)
+    return {"added": added, "rejected": rejected, "found": len(pool), "kept": len(kept)}
+
+
+def due_for_refresh(days=7, today=None):
+    """True when the library is older than the refresh window."""
+    data = mizan_refs.load()
+    last = data.get("last_run")
+    if not last:
+        return True, "عمر المكتبة: مفيش تشغيل قبل كده"
+    today = today or datetime.date.today()
+    try:
+        ran = datetime.date.fromisoformat(last)
+    except ValueError:
+        return True, "تاريخ آخر تشغيل مش مفهوم"
+    age = (today - ran).days
+    return age >= days, "آخر تشغيل: %s (%d يوم)" % (last, age)
+
+
+def library_status(today=None):
+    data = mizan_refs.load()
+    today = today or datetime.date.today()
+    refs = data["refs"]
+    rows = []
+    for ref in refs:
+        prov = ref.get("provenance") or {}
+        discovered = prov.get("discovered_at")
+        age = None
+        if discovered:
+            try:
+                age = (today - datetime.date.fromisoformat(discovered)).days
+            except ValueError:
+                age = None
+        rows.append({
+            "file": ref.get("file"),
+            "name": ref.get("name"),
+            "url": ref.get("source_url"),
+            "query": prov.get("query"),
+            "discovered_at": discovered,
+            "age_days": age,
+            "views": prov.get("views"),
+            "score": prov.get("score_views_per_day"),
+            "stale": age is not None and age > 180,
+        })
+    return {
+        "count": len(refs),
+        "last_run": data.get("last_run"),
+        "niche": (data.get("config") or {}).get("niche"),
+        "rows": rows,
+        "stale": sum(1 for row in rows if row["stale"]),
+        "discovered": sum(1 for row in rows if row["query"]),
+    }
