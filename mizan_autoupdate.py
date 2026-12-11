@@ -22,6 +22,8 @@ from xml.sax.saxutils import escape
 import mizan_refs
 
 TASK_NAME = "mizan-autoupdate"
+WATCH_NAME = "mizan-watch"
+TASKS = {"autoupdate": TASK_NAME, "watch": WATCH_NAME}
 DEFAULT_AT = "09:00"
 DEFAULT_DAY = "SUN"
 
@@ -33,6 +35,10 @@ DAYS_AR = {
     "SUN": "الأحد", "MON": "الاتنين", "TUE": "التلات", "WED": "الأربع",
     "THU": "الخميس", "FRI": "الجمعة", "SAT": "السبت",
 }
+
+
+def task_name(kind="autoupdate"):
+    return TASKS.get(kind, TASK_NAME)
 
 
 def tool_dir():
@@ -47,8 +53,8 @@ def log_path():
     return os.path.join(mizan_refs.data_dir(), "autoupdate.log")
 
 
-def xml_path():
-    return os.path.join(mizan_refs.data_dir(), "autoupdate-task.xml")
+def xml_path(kind="autoupdate"):
+    return os.path.join(mizan_refs.data_dir(), "%s-task.xml" % task_name(kind))
 
 
 def schtasks():
@@ -184,26 +190,95 @@ def task_xml(python=None, script=None, day=DEFAULT_DAY, at=DEFAULT_AT, start=Non
     }
 
 
-def enable(day=DEFAULT_DAY, at=DEFAULT_AT, dry_run=False, log=print):
+def watch_xml(python=None, script=None):
+    """The always-on task: start when he logs in, restart if it falls over.
+
+    No time limit, so it is not killed after three days. No weekly trigger:
+    the watcher polls the folder itself, and the weekly refresh is its own task.
+    """
+    python = python or sys.executable
+    script = script or os.path.join(tool_dir(), "mizan.py")
+    return """<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>mizan</Author>
+    <Description>mizan: بيراقب فولدر الفيديوهات ويطلع التقرير لوحده. الأمر: mizan autostart disable</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT1M</Delay>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>3</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>%(python)s</Command>
+      <Arguments>%(args)s</Arguments>
+      <WorkingDirectory>%(workdir)s</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+""" % {
+        "python": escape(python),
+        "args": escape('"%s" watch' % script),
+        "workdir": escape(tool_dir()),
+    }
+
+
+def enable(day=DEFAULT_DAY, at=DEFAULT_AT, dry_run=False, log=print, kind="autoupdate"):
     """Register the task. Returns {"ok": bool, "message": str, ...}."""
     exe = schtasks()
+    name = task_name(kind)
     if not exe:
         return {"ok": False, "reason": "no-scheduler",
-                "message": "مفيش schtasks على الجهاز. التحديث التلقائي على ويندوز بس."}
-    start = next_start(day, at)
-    xml = task_xml(day=day, at=at, start=start)
+                "message": "مفيش schtasks على الجهاز. الجدولة على ويندوز بس."}
+    if kind == "watch":
+        start = ""
+        xml = watch_xml()
+    else:
+        start = next_start(day, at)
+        xml = task_xml(day=day, at=at, start=start)
     if dry_run:
         return {"ok": True, "dry_run": True, "xml": xml, "start": start,
-                "command": exe + ["/Create", "/TN", TASK_NAME, "/XML", xml_path(), "/F"],
+                "command": exe + ["/Create", "/TN", name, "/XML", xml_path(kind), "/F"],
                 "message": "تجريبي: مفيش حاجة اتسجلت."}
-    path = xml_path()
+    path = xml_path(kind)
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-16") as fh:
             fh.write(xml)
     except OSError as exc:
         return {"ok": False, "reason": "write", "message": "مش قادر يكتب ملف المهمة: %s" % exc}
-    code, out = _run(exe, ["/Create", "/TN", TASK_NAME, "/XML", path, "/F"])
+    code, out = _run(exe, ["/Create", "/TN", name, "/XML", path, "/F"])
     if code != 0:
         try:
             os.unlink(path)
@@ -211,20 +286,24 @@ def enable(day=DEFAULT_DAY, at=DEFAULT_AT, dry_run=False, log=print):
             pass
         return {"ok": False, "reason": "register", "code": code,
                 "message": "ويندوز رفض تسجيل المهمة: %s" % (out or "كود %d" % code)}
+    if kind == "watch":
+        return {"ok": True, "start": start, "message":
+                "التشغيل الدايم متسجل: بيبدأ مع الدخول، ولو وقع ويندوز بيعيد تشغيله."}
     return {"ok": True, "start": start, "message":
             "التحديث التلقائي متسجل: كل يوم %s الساعة %s، وبعد الدخول بخمس دقايق."
             % (DAYS_AR[str(day).upper()], at)}
 
 
-def disable():
+def disable(kind="autoupdate"):
     exe = schtasks()
+    name = task_name(kind)
     if not exe:
         return {"ok": False, "reason": "no-scheduler",
                 "message": "مفيش schtasks على الجهاز."}
-    code, out = _run(exe, ["/Query", "/TN", TASK_NAME])
+    code, out = _run(exe, ["/Query", "/TN", name])
     if code != 0:
         return {"ok": True, "already": True, "message": "المهمة مش متسجلة أصلاً."}
-    code, out = _run(exe, ["/Delete", "/TN", TASK_NAME, "/F"])
+    code, out = _run(exe, ["/Delete", "/TN", name, "/F"])
     if code != 0:
         return {"ok": False, "reason": "delete",
                 "message": "ويندوز رفض يمسح المهمة: %s" % (out or "كود %d" % code)}
@@ -278,11 +357,12 @@ def log_tail(lines=6):
         return []
 
 
-def status():
+def status(kind="autoupdate"):
     exe = schtasks()
     registered = None
+    name = task_name(kind)
     if exe:
-        code, _out = _run(exe, ["/Query", "/TN", TASK_NAME])
+        code, _out = _run(exe, ["/Query", "/TN", name])
         registered = code == 0
     rec = read_record()
     days_since = None
@@ -293,7 +373,7 @@ def status():
         except ValueError:
             days_since = None
     return {
-        "task": TASK_NAME,
+        "task": name,
         "registered": registered,
         "scheduler": bool(exe),
         "last_attempt": (rec or {}).get("last_attempt"),
