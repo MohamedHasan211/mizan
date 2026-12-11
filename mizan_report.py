@@ -55,7 +55,9 @@ def _range_bar(row):
     )
 
 
-def build(metrics, rows, ref_count, ref_names, advice_lines=None, advice_note=None):
+def build(metrics, rows, ref_count, ref_names, advice_lines=None, advice_note=None,
+          strengths=None, strengths_note=None, own_rows=None, recurring=None,
+          history_count=0):
     title = "ميزان — %s" % metrics.get("file", "")
     parts = []
     add = parts.append
@@ -69,6 +71,7 @@ body{margin:0;background:var(--bg);color:var(--ink);
  font:16px/1.7 "Segoe UI","Tahoma",system-ui,sans-serif}
 .wrap{max-width:960px;margin:0 auto;padding:28px 20px 60px}
 h1{font-size:24px;margin:0 0 4px}
+h1 .fname{direction:ltr;unicode-bidi:embed;display:inline-block}
 h2{font-size:18px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
 .sub{color:var(--muted);font-size:14px}
 .card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:16px 0}
@@ -89,7 +92,7 @@ li{margin:4px 0}
 .kv{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;color:var(--muted)}
 .kv b{color:var(--ink);direction:ltr;unicode-bidi:isolate}
 </style></head><body><div class="wrap">""")
-    add("<h1>%s</h1>" % html.escape(metrics.get("file", "")))
+    add('<h1><span class="fname">%s</span></h1>' % html.escape(metrics.get("file", "")))
     add('<div class="kv"><span>المدة <b>%s ث</b></span><span>الأبعاد <b>%d×%d</b></span>'
         '<span>%s</span><span><b>%s fps</b></span><span>المراجع <b>%d</b></span></div>'
         % (_fmt(metrics.get("duration_s"), 2), metrics.get("width", 0), metrics.get("height", 0),
@@ -108,6 +111,14 @@ li{margin:4px 0}
     if ref_count and ref_names:
         add('<div class="card note">المراجع دي فيديوهات بتعمل مشاهدات في نفس المجال، '
             'مش حكم إنها أحسن حاجة. مصدر كل واحد (بحث إيه ويوم كام) في <b>mizan library</b>.</div>')
+
+    in_band = [row for row in rows if row.get("status") == "في المدى"]
+    outside = [row for row in rows if row.get("status") in ("أعلى", "أقل")]
+    if ref_count >= 2:
+        add('<div class="card"><b>%d رقم جوه مدى المراجع، و%d بره المدى.</b> '
+            '<span class="note">الجوه مش معناه إنه أحسن، معناه إنه قريب من اللي '
+            'المراجع بتعمله. اللي بره مش معناه إنه غلط، معناه إنه مختلف عنهم في الرقم ده.</span></div>'
+            % (len(in_band), len(outside)))
 
     for group in mizan_metrics.GROUPS:
         group_rows = [r for r in rows if r["group"] == group]
@@ -150,11 +161,45 @@ li{margin:4px 0}
     if advice_lines:
         add("<ul>")
         for line in advice_lines:
-            add("<li>%s</li>" % html.escape(mizan_advice.render(line)))
+            extra = ""
+            if recurring and line["key"] in recurring:
+                seen, total = recurring[line["key"]]
+                extra = (' <span class="note">· الفرق ده ظهر في %d من آخر %d فيديو ليك</span>'
+                         % (seen, total))
+            add("<li>%s%s</li>" % (html.escape(mizan_advice.render(line)), extra))
         add("</ul>")
     elif advice_note:
         add('<p>%s</p>' % html.escape(advice_note))
     add("</div>")
+
+    if strengths is not None:
+        add('<h2>المميزات</h2><div class="card">')
+        add('<p class="note">أرقامك اللي وقعت جوه مدى المراجع. ده مش حكم إنها أحسن، '
+            'ده إنك مش بعيد عنهم في الرقم ده.</p>')
+        if strengths:
+            add("<ul>")
+            for item in strengths:
+                add("<li>%s</li>" % html.escape(mizan_advice.render_strength(item)))
+            add("</ul>")
+        elif strengths_note:
+            add('<p>%s</p>' % html.escape(strengths_note))
+        add("</div>")
+
+    if own_rows:
+        add('<h2>مقارنة بنفسك</h2><div class="card">')
+        add('<p class="note">رقمك النهاردة جانب متوسطك انت في %d فيديو اتقاسوا قبل كده. '
+            'الفرق هنا عليك انت، مش على المراجع.</p>' % history_count)
+        add('<table><thead><tr><th>القياس</th><th>النهاردة</th><th>متوسطك انت</th>'
+            '<th>الفرق</th></tr></thead><tbody>')
+        for row in own_rows:
+            delta = row["delta"]
+            sign = "+" if delta > 0 else ("−" if delta < 0 else "")
+            add('<tr><td>%s <span class="note">(%s)</span></td><td class="num">%s</td>'
+                '<td class="num">%s</td><td class="rng">%s%s</td></tr>'
+                % (html.escape(row["label"]), html.escape(row["unit"]),
+                   _fmt(row["mine"], row["digits"]), _fmt(row["median"], row["digits"]),
+                   sign, _fmt(abs(delta), row["digits"])))
+        add("</tbody></table></div>")
 
     gaps = mizan_metrics.missing(metrics)
     add("<h2>اللي لسه ناقص</h2><div class=\"card\">")
