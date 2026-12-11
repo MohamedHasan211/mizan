@@ -1,0 +1,182 @@
+"""mizan_report -- the numbers as one page he can open and read.
+
+No script tags, no external files: one HTML file that works offline.
+"""
+import html
+import os
+
+import mizan_advice
+import mizan_metrics
+
+STATUS_COLOR = {"في المدى": "#1f7a4d", "أعلى": "#b45309", "أقل": "#1d4ed8", "n/a": "#6b7280"}
+
+DEFINITIONS = [
+    ("زمن الكلام والوقفات", "غلاف الطاقة على الصوت: الفريم يتحسب كلام لما يوصل ١٠٪ من مستوى "
+     "أعلى ٢٪ من الفيديو، ويفضل كلام لحد ما ينزل تحت ٥٪ لمدة ١٥٠ مللي. أي فجوة ٠.٣ ثانية "
+     "أو أكتر بين مقطعين بتتحسب وقفة."),
+    ("مقاطع/ثانية", "تقدير مش عدّ كلمات: عدد قمم الغلاف الصوتي في وقت الكلام. نفس القاعدة "
+     "بتتطبق على فيديوهاتك وعلى المراجع، فالمقارنة صحيحة حتى لو الرقم نفسه تقديري."),
+    ("كلمات/دقيقة", "بيتحسب من نص حقيقي بس: ملف srt أو vtt أو txt جانب الفيديو، أو --transcript، "
+     "أو --words بعدد الكلمات. من غير نص البرنامج مبيخمنش كلمات."),
+    ("الحركة", "فرق الصورة عن اللي قبلها لكل فريم، على صورة رمادية مصغّرة. الحركة المتوسطة "
+     "والعالية (٩٥٪) والفريمات الثابتة كلها من نفس السلسلة."),
+    ("القطعات", "درجة تغيّر المشهد لكل فريم؛ أي فريم فوق ٠.٣ بيتحسب قطعة. متوسط طول المشهد = "
+     "المدة ÷ (القطعات + ١)."),
+    ("الصوت", "LUFS المدمج ومدى الصوت وأعلى قمة من قياس EBU R128. أهدأ ١٠٪ من الإشارة هو "
+     "الحد العشري الأدنى لغلاف الطاقة، مش ميكروفون في غرفة هادية."),
+]
+
+
+def _fmt(value, digits):
+    if value is None:
+        return "—"
+    if digits == 0:
+        return "%d" % round(float(value))
+    return ("%." + str(digits) + "f") % float(value)
+
+
+def _range_bar(row):
+    band = row.get("band")
+    if not band or band["max"] <= band["min"]:
+        return ""
+    pad = (band["max"] - band["min"]) * 0.15 or 0.5
+    lo = min(band["min"] - pad, float(row["mine"]))
+    hi = max(band["max"] + pad, float(row["mine"]))
+    span = hi - lo or 1.0
+
+    def pct(v):
+        return 100.0 * (float(v) - lo) / span
+
+    left, right = pct(band["min"]), pct(band["max"])
+    mark = pct(row["mine"])
+    return (
+        '<div class="track"><div class="band" style="left:%.1f%%;width:%.1f%%"></div>'
+        '<div class="mark" style="left:%.1f%%"></div></div>' % (left, right - left, mark)
+    )
+
+
+def build(metrics, rows, ref_count, ref_names, advice_lines=None, advice_note=None):
+    title = "ميزان — %s" % metrics.get("file", "")
+    parts = []
+    add = parts.append
+    add("<!doctype html><html lang=\"ar\" dir=\"rtl\"><head><meta charset=\"utf-8\">")
+    add("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+    add("<title>%s</title>" % html.escape(title))
+    add("""<style>
+:root{--ink:#111827;--muted:#6b7280;--line:#e5e7eb;--bg:#f9fafb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+ font:16px/1.7 "Segoe UI","Tahoma",system-ui,sans-serif}
+.wrap{max-width:960px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:24px;margin:0 0 4px}
+h2{font-size:18px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+.sub{color:var(--muted);font-size:14px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:16px 0}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{padding:9px 8px;text-align:right;border-bottom:1px solid var(--line);vertical-align:middle}
+th{color:var(--muted);font-weight:600;font-size:13px}
+td.num{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap;
+ direction:ltr;unicode-bidi:isolate}
+td.rng{color:var(--muted);font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums;
+ direction:ltr;unicode-bidi:isolate}
+.chip{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;color:#fff}
+.track{position:relative;height:8px;background:#f3f4f6;border-radius:999px;min-width:120px}
+.band{position:absolute;top:0;bottom:0;background:#d1fae5;border-radius:999px}
+.mark{position:absolute;top:-3px;width:3px;height:14px;background:#111827;border-radius:2px}
+.note{color:var(--muted);font-size:14px}
+ul{margin:6px 0;padding-inline-start:20px}
+li{margin:4px 0}
+.kv{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;color:var(--muted)}
+.kv b{color:var(--ink);direction:ltr;unicode-bidi:isolate}
+</style></head><body><div class="wrap">""")
+    add("<h1>%s</h1>" % html.escape(metrics.get("file", "")))
+    add('<div class="kv"><span>المدة <b>%s ث</b></span><span>الأبعاد <b>%d×%d</b></span>'
+        '<span>%s</span><span><b>%s fps</b></span><span>المراجع <b>%d</b></span></div>'
+        % (_fmt(metrics.get("duration_s"), 2), metrics.get("width", 0), metrics.get("height", 0),
+           html.escape(metrics.get("orientation", "")), _fmt(metrics.get("fps"), 2), ref_count))
+    if not ref_count:
+        add('<div class="card note">مفيش مراجع لسه. الأرقام دي أرقام الفيديو لوحده. '
+            'لما تحط فيديوهات حساب أو اتنين في فولدر وتضيفهم بأمر '
+            '<b>mizan refs add</b>، الجدول هيبقى مقارنة كاملة.</div>')
+    elif ref_count == 1:
+        add('<div class="card note">مرجع واحد بس. تحت كل قياس رقم الفيديو المرجعي، '
+            'وده رقم مش مدى، فمفيش حكم أعلى/أقل. ضيف فيديو تاني على الأقل.</div>')
+    elif ref_count == 2:
+        add('<div class="card note">مرجعين بس. المدى تحت هو الفرق بين الفيديوين دول، '
+            'مش مدى الحساب. تلاتة أو أكتر هو اللي يخلي المدى معناه حاجة.</div>')
+
+    if ref_count and ref_names:
+        add('<div class="card note">المراجع دي فيديوهات بتعمل مشاهدات في نفس المجال، '
+            'مش حكم إنها أحسن حاجة. مصدر كل واحد (بحث إيه ويوم كام) في <b>mizan library</b>.</div>')
+
+    for group in mizan_metrics.GROUPS:
+        group_rows = [r for r in rows if r["group"] == group]
+        if not group_rows:
+            continue
+        add("<h2>%s</h2>" % html.escape(group))
+        if ref_count >= 2:
+            add('<div class="card"><table><thead><tr><th>القياس</th><th>فيديوك</th>'
+                '<th>وسيط المراجع</th><th>مدى المراجع</th><th>المكان</th></tr></thead><tbody>')
+        elif ref_count == 1:
+            add('<div class="card"><table><thead><tr><th>القياس</th><th>فيديوك</th>'
+                '<th>المرجع</th></tr></thead><tbody>')
+        else:
+            add('<div class="card"><table><thead><tr><th>القياس</th><th>فيديوك</th>'
+                '</tr></thead><tbody>')
+        for row in group_rows:
+            label = ("<td>%s <span class=\"note\">(%s)</span></td>"
+                     % (html.escape(row["label"]), html.escape(row["unit"])))
+            mine = '<td class="num">%s</td>' % _fmt(row["mine"], row["digits"])
+            band = row.get("band")
+            if not ref_count:
+                add("<tr>%s%s</tr>" % (label, mine))
+                continue
+            if ref_count == 1:
+                single = _fmt(band["median"], row["digits"]) if band else "—"
+                add('<tr>%s%s<td class="num">%s</td></tr>' % (label, mine, single))
+                continue
+            median = _fmt(band["median"], row["digits"]) if band else "—"
+            rng = ("%s – %s" % (_fmt(band["min"], row["digits"]), _fmt(band["max"], row["digits"]))
+                   if band else "—")
+            status = row["status"]
+            chip = ('<span class="chip" style="background:%s">%s</span>'
+                    % (STATUS_COLOR.get(status, "#6b7280"), html.escape(status)))
+            add("<tr>%s%s<td class=\"num\">%s</td><td class=\"rng\">%s</td>"
+                "<td>%s%s</td></tr>" % (label, mine, median, rng, chip, _range_bar(row)))
+        add("</tbody></table></div>")
+
+    add("<h2>اللي يتغير</h2><div class=\"card\">")
+    add('<p class="note">%s</p>' % html.escape(mizan_advice.header()))
+    if advice_lines:
+        add("<ul>")
+        for line in advice_lines:
+            add("<li>%s</li>" % html.escape(mizan_advice.render(line)))
+        add("</ul>")
+    elif advice_note:
+        add('<p>%s</p>' % html.escape(advice_note))
+    add("</div>")
+
+    gaps = mizan_metrics.missing(metrics)
+    add("<h2>اللي لسه ناقص</h2><div class=\"card\">")
+    if gaps:
+        add("<ul>" + "".join("<li>%s</li>" % html.escape(g) for g in gaps) + "</ul>")
+    else:
+        add('<p class="note">مفيش حاجة ناقصة في الفيديو ده: كل الأرقام اتحسبت.</p>')
+    add("</div>")
+
+    add("<h2>الأرقام دي معناها إيه</h2><div class=\"card\">")
+    for name, text in DEFINITIONS:
+        add("<p><b>%s</b><br><span class=\"note\">%s</span></p>" % (html.escape(name), html.escape(text)))
+    add("</div>")
+    add('<p class="note">ميزان — كل الحساب على الجهاز، من غير نت ومن غير أي رفع.</p>')
+    add("</div></body></html>")
+    return "\n".join(parts)
+
+
+def write(path, content):
+    folder = os.path.dirname(os.path.abspath(path))
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(content)
+    return path
