@@ -13,6 +13,7 @@ import json
 import os
 import tempfile
 import shutil
+import time
 
 import mizan_autoupdate
 import mizan_metrics
@@ -184,6 +185,44 @@ def screen(candidates, config, known_ids, today=None):
     return kept, rejected
 
 
+LOCK_STALE = 1800      # a build that has not moved for half an hour is a dead one
+
+
+def _lock_path():
+    return os.path.join(mizan_refs.data_dir(), "discover.lock")
+
+
+def _take_lock():
+    """One build at a time: the install kicks one off, the logon task another."""
+    path = _lock_path()
+    if os.path.isfile(path):
+        try:
+            if time.time() - os.path.getmtime(path) < LOCK_STALE:
+                return False
+        except OSError:
+            pass
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+    except OSError:
+        return True
+    return True
+
+
+def _touch_lock():
+    try:
+        os.utime(_lock_path(), None)
+    except OSError:
+        pass
+
+
+def _drop_lock():
+    try:
+        os.unlink(_lock_path())
+    except OSError:
+        pass
+
+
 def _ref_key(ref):
     """What makes two stored references the same one."""
     return (ref.get("source_url") or ref.get("path")
@@ -202,6 +241,17 @@ def _save_merged(data):
 
 def run(config, cookies=None, log=print, today=None, measure=mizan_metrics.measure):
     """Search every query, screen, measure what survives, store it with provenance."""
+    if not _take_lock():
+        log("  فيه بناء مكتبة شغال دلوقتي — مفيش حاجة اتعملت.")
+        return {"busy": True, "added": [], "rejected": [], "found": 0, "kept": 0,
+                "searches_ok": 0, "saved": False}
+    try:
+        return _run_locked(config, cookies, log, today, measure)
+    finally:
+        _drop_lock()
+
+
+def _run_locked(config, cookies, log, today, measure):
     today = today or datetime.date.today()
     data = mizan_refs.load()
     known = {ref.get("video_id") for ref in data["refs"] if ref.get("video_id")}
@@ -209,6 +259,7 @@ def run(config, cookies=None, log=print, today=None, measure=mizan_metrics.measu
     pool, rejected = [], []
     searches_ok = 0
     for query in config["queries"]:
+        _touch_lock()
         try:
             found = search(query, config["per_query"], cookies=cookies)
         except mizan_net.NetError as exc:
@@ -227,6 +278,7 @@ def run(config, cookies=None, log=print, today=None, measure=mizan_metrics.measu
 
     added = []
     for candidate in kept:
+        _touch_lock()
         work = tempfile.mkdtemp(prefix="mizan-ref-")
         try:
             log("  بيقيس: %s" % (candidate["title"][:60] or candidate["id"]))
@@ -309,6 +361,10 @@ def auto_refresh(config=None, log=print, today=None, force=False,
         return {"state": "not_due", "added": [], "before": before, "after": before,
                 "note": message, "searches_ok": 0}
     result = run(config, log=log, today=today, measure=measure)
+    if result.get("busy"):
+        mizan_autoupdate.record("busy", 0, before, "بناء تاني شغال دلوقتي.")
+        return {"state": "busy", "added": [], "before": before, "after": before,
+                "note": "فيه بناء مكتبة شغال دلوقتي. المحاولة اتسجلت.", "searches_ok": 0}
     after = len(mizan_refs.load()["refs"])
     added = len(result["added"])
     if not result["searches_ok"]:
