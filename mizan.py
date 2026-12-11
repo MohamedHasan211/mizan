@@ -376,6 +376,7 @@ def cmd_autostart(args):
 
 
 AUTO_AR = {
+    "busy": "فيه بناء شغال",
     "not_due": "المكتبة لسه جديدة",
     "nothing": "مفيش جديد",
     "added": "اتضاف جديد",
@@ -509,6 +510,9 @@ def cmd_discover(args):
         return 0
 
     result = mizan_discover.run(config, cookies=args.cookies)
+    if result.get("busy"):
+        print("\n  فيه بناء مكتبة شغال دلوقتي. استنى يخلص وشغّل تاني.")
+        return 0
     refs, per = mizan_refs.summary()
     print("\n  اتشاف %d، عدّى الفلتر %d، اتضاف %d، اتخطى %d"
           % (result["found"], result["kept"], len(result["added"]), len(result["rejected"])))
@@ -951,6 +955,17 @@ def cmd_selftest(args):
             check("تحديث تلقائي: الأمر بيكتب سجل لوحده من غير ما يسأل",
                   code == 0 and "تشغيل تلقائي" in text and "النتيجة" in text,
                   "code=%s" % code)
+
+            # a second build cannot start while one is running
+            mizan_refs.save(base)
+            lock = os.path.join(os.environ["MIZAN_DATA"], "discover.lock")
+            with open(lock, "w", encoding="utf-8") as fh:
+                fh.write("999")
+            busy = mizan_discover.run(quiet_cfg, log=lambda *a, **k: None)
+            os.unlink(lock)
+            check("اكتشاف: بناءين في نفس الوقت مبيحصلوش",
+                  busy.get("busy") is True and len(mizan_refs.load()["refs"]) == 2,
+                  "busy=%s" % busy.get("busy"))
         finally:
             mizan_discover.search = saved_search
             builtins.input = saved_input
