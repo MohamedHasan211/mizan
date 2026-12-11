@@ -243,6 +243,14 @@ try {
     Say "  الملفات اتركبت، التحديث التلقائي لأ."
 }
 
+try {
+    $watch = & $python (Join-Path $Path "mizan.py") autostart enable 2>&1
+    $watch | ForEach-Object { Write-Host "    $_" }
+    if ($LASTEXITCODE -ne 0) { Say "  الملفات اتركبت، التشغيل الدايم لأ." }
+} catch {
+    Say "  الملفات اتركبت، التشغيل الدايم لأ."
+}
+
 Say ""
 Say "خلص. من أي تيرمنال جديد:"
 Say "  mizan discover                            (يبني مكتبة المراجع بنفسه)"
@@ -250,4 +258,8 @@ Say "  mizan refs add `"D:\refs`" --name @حساب    (أو مراجع بإيد�
 Say "  mizan compare `"D:\video.mp4`"              (أرقامك جانب المراجع)"
 Say "  mizan report  `"D:\video.mp4`" --open       (تقرير HTML)"
 Say "  mizan autoupdate status                   (التحديث الأسبوعي شغال ولا لأ)"
+Say "  mizan autostart status                    (المراقب شغال ولا لأ)"
+Say ""
+Say "فولدرك: $Path\inbox"
+Say "  حط فيه أي فيديو، والتقرير بيفتح لوحده. مفيش أمر يتكتب."
 exit 0
