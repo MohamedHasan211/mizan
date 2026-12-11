@@ -5,6 +5,7 @@
 بتتقاس، وبتتمسح.
 
     python mizan.py discover [--force] [--dry-run]   يبني مكتبة المراجع بنفسه
+    python mizan.py autoupdate enable|disable|status التحديث الأسبوعي لوحده
     python mizan.py library                          المكتبة ومصدر كل مرجع
     python mizan.py analyze  <ملف أو رابط أو فولدر...>
     python mizan.py refs add <فولدر أو ملف أو رابط...> [--name @اسم]
@@ -16,6 +17,7 @@
     python mizan.py doctor
 """
 import argparse
+import datetime
 import json
 import os
 import shutil
@@ -24,6 +26,7 @@ import sys
 import tempfile
 
 import mizan_advice
+import mizan_autoupdate
 import mizan_discover
 import mizan_metrics
 import mizan_media
@@ -309,6 +312,72 @@ def cmd_report(args):
     return 0
 
 
+AUTO_AR = {
+    "not_due": "المكتبة لسه جديدة",
+    "nothing": "مفيش جديد",
+    "added": "اتضاف جديد",
+    "failed": "فشل",
+}
+
+
+def _file_logger(path):
+    def log(message):
+        try:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write("%s  %s\n" % (datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+                                        message))
+        except OSError:
+            pass
+    return log
+
+
+def cmd_autoupdate(args):
+    if args.action == "enable":
+        out = mizan_autoupdate.enable(day=args.day, at=args.at, dry_run=args.dry_run)
+        if out.get("dry_run"):
+            print(out["xml"])
+            print("الأمر: %s" % " ".join(out["command"]))
+            print(out["message"])
+            return 0
+        print(out["message"])
+        if not out["ok"]:
+            return 1
+        print("  المهمة: %s" % mizan_autoupdate.TASK_NAME)
+        print("  بتشغّل: %s discover --auto" % os.path.join(mizan_autoupdate.tool_dir(), "mizan.py"))
+        print("  آخر محاولة: mizan autoupdate status   |   توقف: mizan autoupdate disable")
+        return 0
+    if args.action == "disable":
+        out = mizan_autoupdate.disable()
+        print(out["message"])
+        return 0 if out["ok"] else 1
+    state = mizan_autoupdate.status()
+    print("mizan autoupdate")
+    print("  المهمة: %s" % state["task"])
+    if not state["scheduler"]:
+        print("  الحالة: مفيش جدولة على الجهاز (التحديث التلقائي على ويندوز بس)")
+    elif state["registered"]:
+        print("  الحالة: متسجلة")
+    else:
+        print("  الحالة: مش متسجلة — شغّل: mizan autoupdate enable")
+    print("  المكتبة: %d مرجع" % state["library"])
+    if state["last_attempt"]:
+        print("  آخر محاولة: %s — %s" % (state["last_attempt"],
+                                         AUTO_AR.get(state["last_result"], state["last_result"] or "")))
+        if state["last_added"]:
+            print("    اتضاف فيها: %d" % state["last_added"])
+        if state["days_since"] is not None and state["days_since"] >= 8:
+            print("    تحذير: آخر محاولة بقالها %d يوم — المهمة ممكن تكون مش بتشتغل."
+                  % state["days_since"])
+    else:
+        print("  آخر محاولة: مفيش — مفيش تشغيل تلقائي حصل لسه")
+    tail = state["log"]
+    if tail:
+        print("  آخر السجل:")
+        for line in tail:
+            print("    %s" % line)
+    return 0
+
+
 def cmd_discover(args):
     config = mizan_discover.load_config(args.config)
     if args.queries:
@@ -319,6 +388,21 @@ def cmd_discover(args):
         config["max_total"] = args.max
     if args.min_views is not None:
         config["min_views"] = args.min_views
+
+    if args.auto:
+        if args.dry_run:
+            print("--auto مش بينفع مع --dry-run.")
+            return 2
+        logfile = args.log or mizan_autoupdate.log_path()
+        folder = os.path.dirname(logfile)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        log = _file_logger(logfile)
+        log("--- تشغيل تلقائي %s ---" % datetime.date.today().isoformat())
+        out = mizan_discover.auto_refresh(config, log=log, force=args.force)
+        print("تحديث تلقائي: %s — %s (المكتبة: %d)"
+              % (AUTO_AR.get(out["state"], out["state"]), out["note"], out["after"]))
+        return 0
 
     print("mizan discover — المجال: %s" % config["niche"])
     print("  الحد الأدنى: %d مشاهدة، مدة %d-%d ثانية، أقدم من %d يوم يتخطى"
@@ -644,6 +728,175 @@ def cmd_selftest(args):
             else:
                 os.environ["MIZAN_DATA"] = saved_data
 
+        # autoupdate: the weekly task, against a stand-in scheduler
+        import builtins
+        import contextlib
+        import io
+        fake_schtasks = os.path.join(folder, "fake_schtasks.py")
+        fake_src = chr(10).join([
+            "import json, os, sys",
+            "state = os.environ['FAKE_STATE']",
+            "log = os.environ['FAKE_LOG']",
+            "args = sys.argv[1:]",
+            "open(log, 'a', encoding='utf-8').write(json.dumps(args) + chr(10))",
+            "action = args[0].lower() if args else ''",
+            "registered = os.path.isfile(state)",
+            "if action == '/create':",
+            "    open(state, 'w').write('1'); print('SUCCESS'); sys.exit(0)",
+            "if action == '/query':",
+            "    sys.exit(0 if registered else 1)",
+            "if action == '/delete':",
+            "    if registered:",
+            "        os.unlink(state); print('SUCCESS'); sys.exit(0)",
+            "    print('ERROR: not found'); sys.exit(1)",
+            "sys.exit(2)",
+            "",
+        ])
+        with open(fake_schtasks, "w", encoding="utf-8") as fh:
+            fh.write(fake_src)
+
+        auto_env = {key: os.environ.get(key) for key in
+                    ("MIZAN_SCHTASKS", "FAKE_STATE", "FAKE_LOG", "MIZAN_DATA")}
+        state_file = os.path.join(folder, "task.state")
+        call_log = os.path.join(folder, "schtasks.log")
+        saved_search = mizan_discover.search
+        saved_input = builtins.input
+        try:
+            os.environ["MIZAN_DATA"] = os.path.join(folder, "auto")
+            os.environ["MIZAN_SCHTASKS"] = fake_schtasks
+            os.environ["FAKE_STATE"] = state_file
+            os.environ["FAKE_LOG"] = call_log
+
+            xml = mizan_autoupdate.task_xml(start="2026-12-14T09:00:00")
+            check("تحديث تلقائي: أسبوعي + عند الدخول + بيلحق اللي فاته",
+                  "<Sunday />" in xml and "<LogonTrigger>" in xml
+                  and "<StartWhenAvailable>true</StartWhenAvailable>" in xml
+                  and "discover --auto" in xml, "")
+
+            def sched_calls():
+                if not os.path.isfile(call_log):
+                    return []
+                with open(call_log, encoding="utf-8") as fh:
+                    return [json.loads(line) for line in fh if line.strip()]
+
+            first = mizan_autoupdate.enable()
+            check("تحديث تلقائي: enable بيسجّل المهمة",
+                  first["ok"] and any(c[:2] == ["/Create", "/TN"] for c in sched_calls()),
+                  first.get("message", ""))
+            body = ""
+            if os.path.isfile(mizan_autoupdate.xml_path()):
+                with open(mizan_autoupdate.xml_path(), encoding="utf-16") as fh:
+                    body = fh.read()
+            check("تحديث تلقائي: المهمة بتشغّل الأداة بمسار كامل",
+                  os.path.join(mizan_autoupdate.tool_dir(), "mizan.py") in body
+                  and sys.executable in body, "")
+            check("تحديث تلقائي: status بيشوفها متسجلة",
+                  mizan_autoupdate.status()["registered"] is True, "")
+            again = mizan_autoupdate.enable()
+            creates = [c for c in sched_calls() if c[:2] == ["/Create", "/TN"]]
+            check("تحديث تلقائي: enable تاني بيستبدل مش بيضيف",
+                  again["ok"] and len(creates) == 2 and all("/F" in c for c in creates), "")
+            off = mizan_autoupdate.disable()
+            check("تحديث تلقائي: disable بيشيلها",
+                  off["ok"] and mizan_autoupdate.status()["registered"] is False,
+                  off.get("message", ""))
+            off2 = mizan_autoupdate.disable()
+            check("تحديث تلقائي: disable تاني مبيكسرش حاجة",
+                  off2["ok"] and off2.get("already") is True, off2.get("message", ""))
+            os.environ["MIZAN_SCHTASKS"] = "none"
+            none_out = mizan_autoupdate.enable()
+            check("تحديث تلقائي: من غير جدولة بيقول لأ بهدوء",
+                  none_out["ok"] is False and none_out["reason"] == "no-scheduler",
+                  none_out.get("message", ""))
+            os.environ["MIZAN_SCHTASKS"] = fake_schtasks
+
+            base = {"version": 1, "refs": [
+                {"name": "@a", "path": "", "source_url": "https://x/watch?v=old1",
+                 "video_id": "old1", "file": "old1", "size": 1, "mtime": 0,
+                 "metrics": speech},
+                {"name": "@b", "path": "", "source_url": "https://x/watch?v=old2",
+                 "video_id": "old2", "file": "old2", "size": 1, "mtime": 0,
+                 "metrics": move}]}
+            mizan_refs.save(base)
+            quiet_cfg = dict(mizan_discover.DEFAULT_CONFIG)
+            quiet_cfg["queries"] = ["استراتيجيات البيع"]
+            builtins.input = lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("سأل وهو المفروض ميسألش"))
+
+            mizan_discover.search = lambda q, l, cookies=None: []
+            quiet = mizan_discover.auto_refresh(quiet_cfg, log=lambda *a, **k: None, force=True)
+            ids = sorted(ref["video_id"] for ref in mizan_refs.load()["refs"])
+            check("تحديث تلقائي: مفيش جديد = المكتبة زي ما هي",
+                  quiet["state"] == "nothing" and ids == ["old1", "old2"],
+                  "state=%s ids=%s" % (quiet["state"], ids))
+            check("تحديث تلقائي: المحاولة بتتسجل حتى لو مفيش جديد",
+                  (mizan_autoupdate.read_record() or {}).get("result") == "nothing", "")
+
+            def trap(q, l, cookies=None):
+                raise AssertionError("بحث وهو المفروض ميبحثش")
+
+            mizan_discover.search = trap
+            still = mizan_discover.auto_refresh(quiet_cfg, log=lambda *a, **k: None)
+            check("تحديث تلقائي: جوه السبعة أيام مبيدوّرش ولا بيسأل",
+                  still["state"] == "not_due", "state=%s" % still["state"])
+
+            mizan_refs.save(base)
+            before_bytes = open(mizan_refs.store_path(), "rb").read()
+
+            def boom(q, l, cookies=None):
+                raise mizan_net.NetError("الشبكة واقفة")
+
+            mizan_discover.search = boom
+            bad = mizan_discover.auto_refresh(quiet_cfg, log=lambda *a, **k: None, force=True)
+            after_bytes = open(mizan_refs.store_path(), "rb").read()
+            check("تحديث تلقائي: بحث فشل كله = مفيش كتابة خالص",
+                  bad["state"] == "failed" and after_bytes == before_bytes,
+                  "state=%s same=%s" % (bad["state"], after_bytes == before_bytes))
+            check("تحديث تلقائي: الفشل بيتسجل",
+                  (mizan_autoupdate.read_record() or {}).get("result") == "failed", "")
+
+            # a candidate that passes the gates and is then filtered out is
+            # "nothing", not a failure
+            def horizontal_only(q, l, cookies=None):
+                return [{"id": "hz1", "title": "افقي", "url": "https://x/watch?v=hz1",
+                         "duration": 60, "views": 90000,
+                         "upload_date": datetime.date.today(),
+                         "channel": "قناة", "query": q}]
+
+            mizan_discover.search = horizontal_only
+            saved_fetch = mizan_net.fetch
+            mizan_net.fetch = lambda url, workdir, cookies=None, max_height=1080: shutil.copyfile(
+                made["wide"], os.path.join(workdir, "hz1.mp4"))
+            try:
+                hz = mizan_discover.auto_refresh(quiet_cfg, log=lambda *a, **k: None, force=True)
+            finally:
+                mizan_net.fetch = saved_fetch
+            check("تحديث تلقائي: اللي بيتخطى بفلتر مش فشل",
+                  hz["state"] == "nothing", "state=%s" % hz["state"])
+
+            os.environ["MIZAN_DATA"] = os.path.join(folder, "auto2")
+            mizan_refs.save(base)
+            logfile = os.path.join(folder, "auto.log")
+            mizan_discover.search = lambda q, l, cookies=None: []
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                code = main(["discover", "--auto", "--log", logfile])
+            text = ""
+            if os.path.isfile(logfile):
+                with open(logfile, encoding="utf-8") as fh:
+                    text = fh.read()
+            check("تحديث تلقائي: الأمر بيكتب سجل لوحده من غير ما يسأل",
+                  code == 0 and "تشغيل تلقائي" in text and "النتيجة" in text,
+                  "code=%s" % code)
+        finally:
+            mizan_discover.search = saved_search
+            builtins.input = saved_input
+            for key, value in auto_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
         # links
         check("رابط: بيتميز عن المسار", mizan_net.is_url("https://x.com/a")
               and not mizan_net.is_url("C:\\a.mp4"), "")
@@ -743,7 +996,16 @@ def main(argv):
     p.add_argument("--cookies")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--force", action="store_true")
+    p.add_argument("--auto", action="store_true")
+    p.add_argument("--log")
     p.set_defaults(func=cmd_discover)
+
+    p = subs.add_parser("autoupdate")
+    p.add_argument("action", choices=["enable", "disable", "status"])
+    p.add_argument("--at", default=mizan_autoupdate.DEFAULT_AT)
+    p.add_argument("--day", default=mizan_autoupdate.DEFAULT_DAY)
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_autoupdate)
 
     p = subs.add_parser("library")
     p.set_defaults(func=cmd_library)
