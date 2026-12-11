@@ -23,15 +23,24 @@ irm https://raw.githubusercontent.com/MohamedHasan211/mizan/main/install.ps1 | i
 
 ### التثبيت من غير نت
 
-الفولدر اللي هتشغّل منه install.ps1 لازم يكون فيه بالظبط:
+الفولدر اللي هتشغّل منه install.ps1 لازم يكون فيه:
 
 ```
 install.ps1
-mizan.py  mizan_media.py  mizan_audio.py  mizan_metrics.py  mizan_refs.py  mizan_report.py
+كل ملفات .py اللي في الريبو:
+  mizan.py  mizan_media.py  mizan_audio.py  mizan_metrics.py  mizan_refs.py
+  mizan_report.py  mizan_advice.py  mizan_net.py  mizan_discover.py
 run.bat  README.md
 ffmpeg\bin\ffmpeg.exe
 ffmpeg\bin\ffprobe.exe
 ```
+
+أسهل طريقة: نزّل الريبو كامل (Code → Download ZIP) وفكّه، الفولدر يبقى جاهز زي ما هو.
+`install.ps1` بينسخ كل `*.py` اللي في الفولدر، مش ليستة أسماء مكتوبة بإيد، فلو اتضاف
+موديول جديد بعدين مش هتحتاج تعدّل حاجة.
+
+اللي بيفشل هو فولدر متجمّع بإيد من ليستة قديمة: الأداة بتقع بـ`ModuleNotFoundError`
+على أول موديول ناقص. لو شفت الخطأ ده، معناه إن ملف `.py` من الريبو مش موجود في الفولدر.
 
 (أو ffmpeg يكون مثبت على الجهاز وعلى PATH، وساعتها الملفين دول مش لازمين.)
 
@@ -40,8 +49,8 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Offline
 ```
 
 `-Offline` يعني مفيش أي محاولة نت. عند النجاح بيطبع: مسار بايثون، عدد الملفات اللي
-اتنسخت، مكان ffmpeg، وبعدين نتيجة `doctor` و١٨ سطر الفحص الذاتي وآخرهم `18 من 18`،
-وبعدين `خلص` وتلات أوامر جاهزة.
+اتنسخت، مكان ffmpeg، وبعدين نتيجة `doctor` و٣١ سطر الفحص الذاتي وآخرهم `31 من 31`،
+وبعدين `خلص` وأربع أوامر جاهزة.
 
 ولو ffmpeg مش موجود، بيوقف ويقول بالحرف:
 
@@ -146,6 +155,9 @@ mizan library             المكتبة ومصدر كل فيديو
 - `mizan_metrics.py` — القياس الكامل وجدول الأسماء والوحدات
 - `mizan_refs.py` — المراجع والمقارنة (الوسيط والمدى)
 - `mizan_report.py` — تقرير HTML ملف واحد
+- `mizan_advice.py` — التوصية: بتحسب الفرق عن مدى المراجع، ومبتقولش حكم بكلمة
+- `mizan_net.py` — الروابط: تمييز اللينك عن المسار، اسم الحساب، التحميل بـyt-dlp
+- `mizan_discover.py` — الاكتشاف: البحث والفلترة وبناء المكتبة وتحديثها
 - `install.ps1` — التثبيت بأمر واحد
 - `run.bat` — قايمة بالأوامر
 
