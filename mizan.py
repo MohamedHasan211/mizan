@@ -6,6 +6,8 @@
 
     python mizan.py discover [--force] [--dry-run]   يبني مكتبة المراجع بنفسه
     python mizan.py autoupdate enable|disable|status التحديث الأسبوعي لوحده
+    python mizan.py autostart enable|disable|status التشغيل الدايم (مراقب الفولدر)
+    python mizan.py watch [--once]                 بيراقب فولدر الفيديوهات
     python mizan.py library                          المكتبة ومصدر كل مرجع
     python mizan.py analyze  <ملف أو رابط أو فولدر...>
     python mizan.py refs add <فولدر أو ملف أو رابط...> [--name @اسم]
@@ -28,11 +30,13 @@ import tempfile
 import mizan_advice
 import mizan_autoupdate
 import mizan_discover
+import mizan_history
 import mizan_metrics
 import mizan_media
 import mizan_net
 import mizan_refs
 import mizan_report
+import mizan_watch
 
 FILL = "·"
 
@@ -300,7 +304,17 @@ def cmd_report(args):
     refs, per = mizan_refs.summary()
     mode = mizan_refs.verdict_mode(len(refs))
     lines, note = mizan_advice.build(metrics, rows, mode)
-    page = mizan_report.build(metrics, rows, len(refs), sorted(per), lines, note)
+    good, good_note = mizan_advice.strengths(rows, mode)
+    past = mizan_history.load()["videos"]
+    own = mizan_history.own_rows(metrics, past)
+    counts, total = mizan_history.recurring()
+    repeat = mizan_advice.recurring(lines, counts, total)
+    page = mizan_report.build(metrics, rows, len(refs), sorted(per), lines, note,
+                              strengths=good, strengths_note=good_note, own_rows=own,
+                              recurring=repeat, history_count=len(past))
+    mizan_history.add(metrics, rows, lines,
+                      file_id=os.path.abspath(args.video) if os.path.isfile(args.video)
+                      else metrics.get("file"))
     out = args.out or (os.path.splitext(os.path.basename(args.video))[0] + "-mizan.html")
     mizan_report.write(out, page)
     print("التقرير: %s" % os.path.abspath(out))
@@ -309,6 +323,55 @@ def cmd_report(args):
             os.startfile(out)                                  # noqa: S606
         else:
             subprocess.Popen(["xdg-open", out])                # noqa: S603,S607
+    return 0
+
+
+def cmd_watch(args):
+    folder = args.folder or mizan_watch.inbox_dir()
+    if not args.once:
+        print("mizan watch — بيلف كل %d ثانية" % args.interval)
+    return mizan_watch.run(once=args.once, folder=folder, interval=args.interval,
+                           open_report=not args.no_open)
+
+
+def cmd_autostart(args):
+    if args.action == "enable":
+        out = mizan_autoupdate.enable(kind="watch", dry_run=args.dry_run)
+        if out.get("dry_run"):
+            print(out["xml"])
+            print(out["message"])
+            return 0
+        print(out["message"])
+        if not out["ok"]:
+            return 1
+        print("  الفولدر: %s" % mizan_watch.inbox_dir())
+        print("  حط أي فيديو فيه، والتقرير بيفتح لوحده.")
+        return 0
+    if args.action == "disable":
+        out = mizan_autoupdate.disable(kind="watch")
+        print(out["message"])
+        return 0 if out["ok"] else 1
+    state = mizan_autoupdate.status(kind="watch")
+    print("mizan autostart")
+    print("  المهمة: %s" % state["task"])
+    if not state["scheduler"]:
+        print("  الحالة: مفيش جدولة على الجهاز (التشغيل الدايم على ويندوز بس)")
+    elif state["registered"]:
+        print("  الحالة: متسجلة — بتبدأ مع الدخول")
+    else:
+        print("  الحالة: مش متسجلة — شغّل: mizan autostart enable")
+    print("  المراقب شغال دلوقتي: %s" % ("أيوه" if mizan_watch.running() else "لأ"))
+    print("  الفولدر: %s" % mizan_watch.inbox_dir())
+    last = mizan_watch.last_report()
+    if last:
+        print("  آخر فيديو: %s" % os.path.basename(last["path"]))
+        if last.get("error"):
+            print("    فشل: %s" % last["error"])
+        elif last.get("report"):
+            print("    التقرير: %s" % last["report"])
+    else:
+        print("  آخر فيديو: مفيش — الفولدر لسه فاضي")
+    print("  فيديوهاتك المتسجلة: %d" % len(mizan_history.load()["videos"]))
     return 0
 
 
@@ -897,6 +960,129 @@ def cmd_selftest(args):
                 else:
                     os.environ[key] = value
 
+        # always-on: the folder watcher, the strengths, and his own history
+        import mizan_history
+        import mizan_watch
+        watch_env = {key: os.environ.get(key) for key in
+                     ("MIZAN_DATA", "MIZAN_INBOX", "MIZAN_REPORTS", "MIZAN_SCHTASKS",
+                      "FAKE_STATE", "FAKE_LOG")}
+        try:
+            os.environ["MIZAN_DATA"] = os.path.join(folder, "watch-data")
+            inbox = os.path.join(folder, "inbox")
+            reports = os.path.join(folder, "reports")
+            os.makedirs(inbox, exist_ok=True)
+            os.environ["MIZAN_INBOX"] = inbox
+            os.environ["MIZAN_REPORTS"] = reports
+
+            # strengths and the noise floor, on rows built from real references
+            refs3 = {"version": 1, "refs": [
+                {"name": "@a", "file": "a", "path": "a", "size": 1, "mtime": 1,
+                 "metrics": dict(static, motion_mean=3.0)},
+                {"name": "@b", "file": "b", "path": "b", "size": 1, "mtime": 1,
+                 "metrics": dict(static, motion_mean=5.0)},
+                {"name": "@c", "file": "c", "path": "c", "size": 1, "mtime": 1,
+                 "metrics": dict(static, motion_mean=7.0)}]}
+            inside = dict(static, motion_mean=4.0)
+            rows3 = mizan_refs.compare(inside, refs3)
+            good, good_note = mizan_advice.strengths(rows3, "full")
+            keys = [item["key"] for item in good]
+            check("مميزات: الرقم اللي جوه المدى بيتقال", "motion_mean" in keys,
+                  "keys=%s" % keys[:4])
+            words = ("وحش", "سيء", "ممتاز", "ضعيف")
+            check("مميزات: مفيش حكم بكلمة",
+                  good and not any(w in mizan_advice.render_strength(good[0]) for w in words),
+                  "")
+            thin_good, thin_note = mizan_advice.strengths(rows3, "thin")
+            check("مميزات: أقل من تلات مراجع بتقول كده",
+                  thin_good == [] and thin_note, "note=%s" % thin_note)
+
+            # a one-percent difference is noise, not a change to make
+            noise_refs = {"version": 1, "refs": [
+                {"name": "@a", "file": "a", "path": "a", "size": 1, "mtime": 1,
+                 "metrics": dict(static, motion_mean=4.60)},
+                {"name": "@b", "file": "b", "path": "b", "size": 1, "mtime": 1,
+                 "metrics": dict(static, motion_mean=4.62)},
+                {"name": "@c", "file": "c", "path": "c", "size": 1, "mtime": 1,
+                 "metrics": dict(static, motion_mean=4.64)}]}
+            noise_rows = mizan_refs.compare(dict(static, motion_mean=4.65), noise_refs)
+            noise_lines, _n = mizan_advice.build(dict(static, motion_mean=4.65),
+                                                 noise_rows, "full")
+            check("توصية: فرق ١٪ بيتحسب ضجة مش توصية",
+                  all(line["key"] != "motion_mean" for line in noise_lines),
+                  "lines=%s" % [line["key"] for line in noise_lines])
+
+            # his own history
+            mizan_history.add(dict(static, file="واحد.mp4"), rows3, [],
+                              file_id="one", when=datetime.date(2026, 1, 1))
+            mizan_history.add(dict(static, file="اتنين.mp4", motion_mean=6.0), rows3, [],
+                              file_id="two", when=datetime.date(2026, 1, 2))
+            med = mizan_history.medians()
+            check("سجل: متوسطك انت بيتحسب من فيديوهاتك",
+                  "motion_mean" in med and med["motion_mean"]["n"] == 2,
+                  "med=%s" % (med.get("motion_mean"),))
+            own = mizan_history.own_rows(dict(static, motion_mean=8.0))
+            check("سجل: الفرق عن متوسطك بيطلع", any(r["key"] == "motion_mean" for r in own),
+                  "keys=%s" % [r["key"] for r in own][:4])
+            counts, total = mizan_history.recurring()
+            check("سجل: التكرار عبر فيديوهاتك بيتحسب", total == 2, "total=%s" % total)
+
+            # the watcher: a video lands, the report appears
+            mizan_refs.save(refs3)
+            landed = os.path.join(inbox, "وصل.mp4")
+            shutil.copyfile(made["speech"], landed)
+            state = mizan_watch.load_state()
+            first = mizan_watch.tick(inbox, state, open_report=False, log=lambda *a, **k: None)
+            second = mizan_watch.tick(inbox, state, open_report=False, log=lambda *a, **k: None)
+            made_report = os.path.join(reports, "وصل-mizan.html")
+            check("مراقب: الفيديو اللي نزل اتقاس والتقرير اتكتب",
+                  not first and len(second) == 1 and os.path.isfile(made_report),
+                  "first=%s second=%s" % (len(first), len(second)))
+            page = ""
+            if os.path.isfile(made_report):
+                with open(made_report, encoding="utf-8") as fh:
+                    page = fh.read()
+            check("تقرير: فيه المميزات والفروق مع بعض",
+                  "المميزات" in page and "اللي يتغير" in page and "جوه مدى المراجع" in page,
+                  "len=%d" % len(page))
+            third = mizan_watch.tick(inbox, state, open_report=False, log=lambda *a, **k: None)
+            check("مراقب: نفس الفيديو مبينقاسش مرتين", third == [], "done=%d" % len(third))
+
+            growing = os.path.join(inbox, "بيتنقل.mp4")
+            with open(growing, "wb") as fh:
+                fh.write(b"\x00" * 2048)
+            mizan_watch.tick(inbox, state, open_report=False, log=lambda *a, **k: None)
+            with open(growing, "ab") as fh:
+                fh.write(b"\x00" * 2048)
+            waiting = mizan_watch.tick(inbox, state, open_report=False, log=lambda *a, **k: None)
+            check("مراقب: الملف اللي لسه بيتنقل بيستنى",
+                  all("بيتنقل" not in path for path, _r in waiting),
+                  "done=%s" % [os.path.basename(p) for p, _r in waiting])
+
+            check("مراقب: نسخة واحدة بس في نفس الوقت",
+                  mizan_watch.acquire_lock() is True
+                  and mizan_watch.acquire_lock() is False, "")
+            mizan_watch.release_lock()
+
+            # the always-on task itself
+            wx = mizan_autoupdate.watch_xml()
+            check("تشغيل دايم: بيقوم مع الدخول وبيعيد لو وقع ومفيش حد زمني",
+                  "<LogonTrigger>" in wx and "<RestartOnFailure>" in wx
+                  and "PT0S" in wx and "<CalendarTrigger>" not in wx, "")
+            os.environ["MIZAN_SCHTASKS"] = os.path.join(folder, "fake_schtasks.py")
+            os.environ["FAKE_STATE"] = os.path.join(folder, "watch.state")
+            os.environ["FAKE_LOG"] = os.path.join(folder, "watch.log")
+            watch_on = mizan_autoupdate.enable(kind="watch")
+            watch_off = mizan_autoupdate.disable(kind="watch")
+            check("تشغيل دايم: enable و disable على مهمة المراقب",
+                  watch_on["ok"] and watch_off["ok"]
+                  and mizan_autoupdate.status(kind="watch")["registered"] is False, "")
+        finally:
+            for key, value in watch_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
         # links
         check("رابط: بيتميز عن المسار", mizan_net.is_url("https://x.com/a")
               and not mizan_net.is_url("C:\\a.mp4"), "")
@@ -1006,6 +1192,18 @@ def main(argv):
     p.add_argument("--day", default=mizan_autoupdate.DEFAULT_DAY)
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_autoupdate)
+
+    p = subs.add_parser("autostart")
+    p.add_argument("action", choices=["enable", "disable", "status"])
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_autostart)
+
+    p = subs.add_parser("watch")
+    p.add_argument("--once", action="store_true")
+    p.add_argument("--folder")
+    p.add_argument("--interval", type=int, default=5)
+    p.add_argument("--no-open", action="store_true")
+    p.set_defaults(func=cmd_watch)
 
     p = subs.add_parser("library")
     p.set_defaults(func=cmd_library)
