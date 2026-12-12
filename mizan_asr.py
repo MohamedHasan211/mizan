@@ -50,6 +50,13 @@ def rakza_roots():
     here = tool_dir()
     parent = os.path.dirname(here)
     if parent:
+        # أي فولدر جانبنا اسمه فيه Rakza، مش أسماء محفوظة
+        try:
+            for name in sorted(os.listdir(parent)):
+                if "rakza" in name.lower():
+                    roots.append(os.path.join(parent, name))
+        except OSError:
+            pass
         for name in ("Rakza", "rakza", "Rakza-Windows", "rakza-tashkhees"):
             roots.append(os.path.join(parent, name))
     local = os.environ.get("LOCALAPPDATA")
@@ -70,12 +77,40 @@ def rakza_roots():
     return out
 
 
+def rakza_homes():
+    """كل فولدر Rakza، وكمان اللي جوّاه فولدر Rakza تاني.
+
+    زيب الإصدار بيفك في فولدر Rakza، فأمر التنصيب بسطر واحد بيخلّي الشكل:
+    %USERPROFILE%\\Rakza\\Rakza\\resources\\app\\vendor\\whisper. الشكلين
+    تثبيت حقيقي، فبندوّر في الاتنين من غير ما نفترض مسار حد.
+    """
+    out = []
+    for root in rakza_roots():
+        out.append(root)
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in names:
+            if "rakza" in name.lower():
+                deep = os.path.join(root, name)
+                if os.path.isdir(deep):
+                    out.append(deep)
+    seen, uniq = set(), []
+    for home in out:
+        key = os.path.normcase(home)
+        if key not in seen:
+            seen.add(key)
+            uniq.append(home)
+    return uniq
+
+
 def _cli_candidates():
     here = tool_dir()
     for sub in (("vendor", "whisper"), ("whisper",), ()):
         for name in CLI_NAMES:
             yield os.path.join(here, *(sub + (name,)))
-    for root in rakza_roots():
+    for root in rakza_homes():
         for sub in (("resources", "app", "vendor", "whisper"), ("vendor", "whisper"),
                     ("whisper",)):
             for name in CLI_NAMES:
@@ -130,7 +165,7 @@ def _model_candidates(cli):
                  os.path.join(os.path.dirname(here), "models")]
     dirs += [os.path.join(tool_dir(), "vendor", "whisper", "models"),
              os.path.join(tool_dir(), "models")]
-    for root in rakza_roots():
+    for root in rakza_homes():
         dirs += [os.path.join(root, "models"),
                  os.path.join(root, "data", "models"),
                  os.path.join(root, "resources", "app", "vendor", "whisper", "models")]
@@ -162,7 +197,7 @@ def _models_under(root, max_depth=4, limit=250):
 def find_model(cli):
     found = [path for path in _model_candidates(cli) if os.path.isfile(path)]
     if not found:
-        for root in rakza_roots():
+        for root in rakza_homes():
             found.extend(_models_under(root))
             if found:
                 break
@@ -186,7 +221,7 @@ def where_it_goes():
 def rakza_places():
     """The exact Rakza paths this machine was checked for, real paths only."""
     out = []
-    for root in rakza_roots():
+    for root in rakza_homes():
         out.append(os.path.join(root, "resources", "app", "vendor", "whisper"))
     return out
 
