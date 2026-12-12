@@ -81,14 +81,22 @@ def version():
     return proc.stdout.decode("utf-8", "replace").strip() or None
 
 
-def _explain(stderr, url):
+def _explain(stderr, url, manual=True):
+    """ليه التحميل فشل. في التشغيل التلقائي مفيش كوكيز، فالرسالة بتقول الحل اليدوي."""
     text = (stderr or "").lower()
     site = site_of(url)
     if "sign in to confirm" in text or "not a bot" in text:
-        return ("%s طلب تأكيد إنك مش بوت. الحل: جرّب بـ --cookies chrome "
-                "(ياخد الكوكيز من كروم على جهازك)." % site)
+        if manual:
+            return ("%s طلب تأكيد إنك مش بوت. الحل: جرّب بـ --cookies chrome "
+                    "(ياخد الكوكيز من كروم على جهازك)." % site)
+        return ("%s طلب تأكيد إنك مش بوت. التشغيل التلقائي مش بياخد كوكيز عشان "
+                "مايشغّلش الجلسة بتاعتك في الخلفية. ضيف المرجع بإيدك: "
+                "mizan refs add \"%s\" --cookies chrome" % (site, url))
     if "login required" in text or "log in" in text or "sign in" in text:
-        return "%s محتاج تسجيل دخول للفيديو ده. جرّب --cookies chrome." % site
+        if manual:
+            return "%s محتاج تسجيل دخول للفيديو ده. جرّب --cookies chrome." % site
+        return ("%s محتاج تسجيل دخول للفيديو ده. التشغيل التلقائي مش بياخد كوكيز. "
+                "ضيفه بإيدك: mizan refs add \"%s\" --cookies chrome" % (site, url))
     if "private" in text:
         return "الفيديو خاص مش عام."
     if "unavailable" in text or "not available" in text or "removed" in text:
@@ -148,7 +156,7 @@ def expand(url, limit=10, cookies=None):
     return out
 
 
-def fetch(url, workdir, cookies=None, max_height=1080):
+def fetch(url, workdir, cookies=None, max_height=1080, manual=True):
     """Download one video into workdir and return the file path."""
     cmd = find_ytdlp()
     if not cmd:
@@ -160,7 +168,8 @@ def fetch(url, workdir, cookies=None, max_height=1080):
                   "--print", "after_move:filepath"] + _common(cookies) + [url]
     proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1800)
     if proc.returncode != 0:
-        raise NetError(_explain(proc.stderr.decode("utf-8", "replace"), url))
+        raise NetError(_explain(proc.stderr.decode("utf-8", "replace"), url,
+                                 manual=manual))
     lines = [line.strip() for line in proc.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
     for line in reversed(lines):
         if os.path.isfile(line):
