@@ -229,10 +229,42 @@ if ($code -ne 0) {
 }
 
 # ---------------------------------------------------------------- 5. PATH
-if (-not $NoPath) {
-    $shim = Join-Path $Path "mizan.cmd"
-    $body = "@echo off`r`nchcp 65001 >nul`r`nset PYTHONIOENCODING=utf-8`r`n`"$python`" `"$Path\mizan.py`" %*"
-    Set-Content -Path $shim -Value $body -Encoding ASCII
+# cmd.exe بيقرا ملفات .bat/.cmd بايت بايت. أي سطر بينتهي لوحده بـLF، أو عربي
+# جوه الملف، بيخلّي cmd يقطّع السطور ويطلع أوامر زي «'cho' is not recognized».
+# عشان كده بنصلّح سطور الملفات دي، والأمر اللي على PATH بيتكتب ويتقرا ويتأكد
+# منه، والملف اللي فشل الفحص مش بيتحط على PATH.
+function Repair-Batch($file) {
+    if (-not (Test-Path $file)) { return }
+    $text = [System.IO.File]::ReadAllText($file)
+    $text = $text.Replace("`r`n", "`n").Replace("`n", "`r`n")
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($file, $text, $utf8)
+    $bytes = [System.IO.File]::ReadAllBytes($file)
+    $lone = 0
+    for ($i = 0; $i -lt $bytes.Length; $i++) {
+        if ($bytes[$i] -eq 10 -and ($i -eq 0 -or $bytes[$i - 1] -ne 13)) { $lone++ }
+    }
+    if ($lone -gt 0) {
+        Say "  تحذير: $file فيه $lone سطر بـLF لوحده." -ForegroundColor Yellow
+    }
+}
+Repair-Batch (Join-Path $Path "run.bat")
+
+$launcherOk = $false
+Push-Location $Path
+try {
+    $made = & $python (Join-Path $Path "mizan.py") launcher --path $Path --python $python 2>&1
+    $made | ForEach-Object { Write-Host "    $_" }
+    $launcherOk = ($LASTEXITCODE -eq 0)
+} catch {
+    Say "  تحذير: مش قادر أكتب الأمر mizan: $($_.Exception.Message)" -ForegroundColor Yellow
+} finally {
+    Pop-Location
+}
+
+if ($NoPath) {
+    Say "  الأمر mizan: اتكتب، وPATH زي ما هو (عشان -NoPath)"
+} elseif ($launcherOk) {
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
     if ($userPath -notlike "*$Path*") {
         [Environment]::SetEnvironmentVariable("Path", "$userPath;$Path", "User")
@@ -240,6 +272,10 @@ if (-not $NoPath) {
     } else {
         Say "  PATH: موجود"
     }
+} else {
+    Say "  الأمر mizan مش سليم، فمش هحطه على PATH." -ForegroundColor Yellow
+    Say "  شغّل من مكانه لحد ما يتصلّح:" -ForegroundColor Yellow
+    Say "  `"$python`" `"$Path\mizan.py`" doctor"
 }
 
 # ---------------------------------------------------------------- 6. التحديث التلقائي
