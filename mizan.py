@@ -32,6 +32,7 @@ import mizan_asr
 import mizan_autoupdate
 import mizan_discover
 import mizan_history
+import mizan_launcher
 import mizan_metrics
 import mizan_media
 import mizan_net
@@ -39,7 +40,7 @@ import mizan_refs
 import mizan_report
 import mizan_watch
 
-VERSION = "2.3"
+VERSION = "2.4"
 FILL = "·"
 
 for _stream in (sys.stdout, sys.stderr):
@@ -615,6 +616,29 @@ def cmd_library(args):
     return 0
 
 
+def cmd_launcher(args):
+    """Write (or check) the `mizan` command that sits on PATH."""
+    folder = os.path.abspath(args.path or os.path.dirname(os.path.abspath(__file__)))
+    python = args.python or sys.executable
+    script = os.path.join(folder, "mizan.py")
+    if args.check:
+        ok, reason = mizan_launcher.verify(os.path.join(folder, mizan_launcher.NAME),
+                                           python, script)
+        if ok:
+            print("mizan.cmd: تمام — ASCII، CRLF، وبينادي المحرك بمسارات كاملة.")
+            return 0
+        print("mizan.cmd: فيه مشكلة — %s" % reason)
+        print("  المسار: %s" % os.path.join(folder, mizan_launcher.NAME))
+        return 1
+    got = mizan_launcher.install(folder, python, script)
+    if got["ok"]:
+        print("mizan.cmd: اتكتب واتقرا صح — %s" % got["path"])
+        return 0
+    print("mizan.cmd: اتكتب بس مش سليم — %s" % got["reason"])
+    print("  المسار: %s" % got["path"])
+    return 1
+
+
 def cmd_doctor(args):
     ok = True
     print("mizan doctor")
@@ -644,6 +668,18 @@ def cmd_doctor(args):
         print("    وعلى PATH.")
         print("    حط whisper-cli.exe والموديل (ggml-*.bin) في: %s" % said["fix"])
         print("    أو حدّد المسار: set MIZAN_WHISPER=<مسار whisper-cli.exe>")
+    here = os.path.dirname(os.path.abspath(__file__))
+    shim = os.path.join(here, mizan_launcher.NAME)
+    if os.path.isfile(shim):
+        lok, lwhy = mizan_launcher.verify(shim, sys.executable, os.path.join(here, "mizan.py"))
+        if lok:
+            print("  الأمر mizan: تمام (%s)" % shim)
+        else:
+            ok = False
+            print("  الأمر mizan: فيه مشكلة — %s" % lwhy)
+            print("    صلّحه بالأمر: mizan launcher")
+    else:
+        print("  الأمر mizan: مش متسجل (شغّل install.ps1 تاني، أو mizan launcher)")
     print("  بيانات المراجع: %s" % mizan_refs.store_path())
     refs, per = mizan_refs.summary()
     print("  المراجع: %d فيديو من %d حساب" % (len(refs), len(per)))
@@ -1503,6 +1539,58 @@ def cmd_selftest(args):
         finally:
             httpd.shutdown()
             httpd.server_close()
+        # الأمر mizan: الملف اللي على PATH بيتكتب بايت صح وبيتقرا وبيتحقق منه
+        launch_dir = tempfile.mkdtemp(prefix="mizan-launch-")
+        fake_py = "C:\\Users\\Fantastic\\AppData\\Local\\Programs\\Python\\Python312\\python.exe"
+        made_shim = mizan_launcher.install(launch_dir, fake_py,
+                                           os.path.join(launch_dir, "mizan.py"))
+        check("أمر mizan: بيتكتب سليم", made_shim["ok"], made_shim["reason"])
+        raw = open(made_shim["path"], "rb").read()
+        check("أمر mizan: ASCII بس", all(b < 128 for b in raw), "%d بايت" % len(raw))
+        check("أمر mizan: CRLF في كل سطر", raw.count(b"\r\n") == raw.count(b"\n")
+              and b"\n" in raw, "CRLF=%d" % raw.count(b"\r\n"))
+        check("أمر mizan: مسار بايثون كامل ومقتبس",
+              ('"%s"' % fake_py) in raw.decode("ascii"), "")
+        check("أمر mizan: بينادي mizan.py بالمعاملات",
+              raw.decode("ascii").rstrip().splitlines()[-1].endswith("%*"), "")
+        check("أمر mizan: مفيش كود بايثون جوه الملف",
+              "import " not in raw.decode("ascii") and "def " not in raw.decode("ascii"), "")
+        broken = os.path.join(launch_dir, "broken.cmd")
+        open(broken, "wb").write(b"@echo off\nset PYTHONIOENCODING=utf-8\n")
+        bad_ok, _bad_why = mizan_launcher.verify(broken)
+        check("أمر mizan: السطر اللي بـLF لوحده بيترفض", not bad_ok, "")
+        arabic = os.path.join(launch_dir, "arabic.cmd")
+        open(arabic, "wb").write("@echo off\r\nrem مش\r\n".encode("utf-8"))
+        arab_ok, _arab_why = mizan_launcher.verify(arabic)
+        check("أمر mizan: العربي جوه cmd بيترفض", not arab_ok, "")
+
+        # Rakza اللي فكّت في فولدر Rakza جوّه فولدر Rakza: الشكل اللي على جهازه
+        nested = tempfile.mkdtemp(prefix="mizan-rakza-")
+        deep = os.path.join(nested, "Rakza", "Rakza", "resources", "app", "vendor", "whisper")
+        os.makedirs(deep)
+        open(os.path.join(deep, "whisper-cli.exe"), "wb").close()
+        open(os.path.join(deep, "ggml-medium.bin"), "wb").close()
+        keys = ("LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "MIZAN_WHISPER",
+                "MIZAN_WHISPER_MODEL")
+        saved = dict((key, os.environ.get(key)) for key in keys)
+        try:
+            os.environ["LOCALAPPDATA"] = nested
+            for key in ("MIZAN_WHISPER", "MIZAN_WHISPER_MODEL"):
+                os.environ.pop(key, None)
+            got_cli, _tried = mizan_asr.find_cli()
+            want_cli = os.path.join(deep, "whisper-cli.exe")
+            check("rakza: بيدوّر جوّه Rakza\\Rakza", got_cli == want_cli,
+                  "cli=%s" % got_cli)
+            got_model = mizan_asr.find_model(got_cli) if got_cli else None
+            check("rakza: الموديل اللي جانب المحرك بيتلاقى",
+                  got_model == os.path.join(deep, "ggml-medium.bin"), "model=%s" % got_model)
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+            shutil.rmtree(nested, ignore_errors=True)
     except Exception as exc:                                  # noqa: BLE001
         check("تشغيل الفحوص", False, str(exc))
 
@@ -1602,6 +1690,12 @@ def main(argv):
 
     p = subs.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
+
+    p = subs.add_parser("launcher")
+    p.add_argument("--path")
+    p.add_argument("--python")
+    p.add_argument("--check", action="store_true")
+    p.set_defaults(func=cmd_launcher)
 
     p = subs.add_parser("doctor")
     p.add_argument("--url")
