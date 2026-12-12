@@ -124,7 +124,7 @@ def _open(path):
 
 def process(path, open_report=True, log=print):
     """Measure one video, write the report, add it to his own history."""
-    metrics = mizan_metrics.measure(path)
+    metrics = mizan_metrics.measure(path, trace=True)
     metrics["file"] = os.path.basename(path)
     data = mizan_refs.load()
     ref_count = len(data["refs"])
