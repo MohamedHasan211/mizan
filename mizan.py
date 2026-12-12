@@ -30,6 +30,7 @@ import tempfile
 import mizan_advice
 import mizan_asr
 import mizan_autoupdate
+import mizan_books
 import mizan_discover
 import mizan_handoff
 import mizan_history
@@ -41,7 +42,7 @@ import mizan_refs
 import mizan_report
 import mizan_watch
 
-VERSION = "2.7"
+VERSION = "2.8"
 FILL = "·"
 
 for _stream in (sys.stdout, sys.stderr):
@@ -396,6 +397,46 @@ def cmd_report(args):
     return 0
 
 
+def cmd_books(args):
+    """قايمة الكتب: هو اللي بيجيب النسخة، والأداة مابتشتريش ولا بتدوّر عليها."""
+    action = args.action
+    if action == "path":
+        print(mizan_books.store_path())
+        return 0
+    if action == "add":
+        if not args.title:
+            print("محتاج --title. مثال: mizan books add --title \"اسم الكتاب\" --author \"...\"")
+            return 2
+        book, created = mizan_books.add(args.title, author=args.author or "",
+                                        edition=args.edition or "", why=args.why or "",
+                                        priority=args.priority)
+        print("%s: %s" % ("اتضاف" if created else "اتحدّث", book["title"]))
+        if book.get("why"):
+            print("  ليه: %s" % book["why"])
+        print("  الأولوية: %s" % mizan_books.PRIORITIES.get(int(book["priority"]), ""))
+        print("  القايمة كلها: mizan books list")
+        return 0
+    if action == "remove":
+        if not (args.title or args.index):
+            print("محتاج --title أو --index.")
+            return 2
+        gone = mizan_books.remove(args.title or args.index)
+        if not gone:
+            print("مش لاقي الكتاب ده في القايمة.")
+            return 1
+        print("اتشال: %s" % gone["title"])
+        return 0
+    print("كتب محتاجها — النسخة بتاعتك إنت:")
+    print("")
+    print(mizan_books.as_markdown())
+    print("")
+    print("  الملف: %s" % mizan_books.store_path())
+    print("  زوّد: mizan books add --title \"...\" --author \"...\" --edition \"...\" "
+          "--why \"...\" --priority 1")
+    print("  الأداة مابتشتريش كتاب، ومبتدوّرش على نسخة من كتاب مدفوع، ومبتعدّيش أي حجب.")
+    return 0
+
+
 def cmd_version(args):
     print("mizan %s" % VERSION)
     return 0
@@ -472,7 +513,8 @@ def _file_logger(path):
 
 def cmd_autoupdate(args):
     if args.action == "enable":
-        out = mizan_autoupdate.enable(day=args.day, at=args.at, dry_run=args.dry_run)
+        times = tuple(t.strip() for t in str(args.times).split(",") if t.strip())
+        out = mizan_autoupdate.enable(times=times, dry_run=args.dry_run)
         if out.get("dry_run"):
             print(out["xml"])
             print("الأمر: %s" % " ".join(out["command"]))
@@ -482,6 +524,10 @@ def cmd_autoupdate(args):
         if not out["ok"]:
             return 1
         print("  المهمة: %s" % mizan_autoupdate.TASK_NAME)
+        if out.get("times"):
+            print("  المواعيد: %s كل يوم" % " و".join(out["times"]))
+        if out.get("start"):
+            print("  أول تشغيل: %s" % out["start"])
         print("  بتشغّل: %s discover --auto" % os.path.join(mizan_autoupdate.tool_dir(), "mizan.py"))
         print("  آخر محاولة: mizan autoupdate status   |   توقف: mizan autoupdate disable")
         return 0
@@ -498,6 +544,11 @@ def cmd_autoupdate(args):
         print("  الحالة: متسجلة")
     else:
         print("  الحالة: مش متسجلة — شغّل: mizan autoupdate enable")
+    if state.get("account"):
+        print("  الحساب: %s (LeastPrivilege، من غير كلمة سر محفوظة)" % state["account"])
+    if state.get("times"):
+        print("  المواعيد: %s كل يوم · StartWhenAvailable: %s"
+              % (" و".join(state["times"]), "مفعّل" if state["start_when_available"] else "مقفول"))
     print("  المكتبة: %d مرجع" % state["library"])
     if state["last_attempt"]:
         print("  آخر محاولة: %s — %s" % (state["last_attempt"],
@@ -539,6 +590,8 @@ def cmd_discover(args):
         log = _file_logger(logfile)
         log("--- تشغيل تلقائي %s ---" % datetime.date.today().isoformat())
         out = mizan_discover.auto_refresh(config, log=log, force=args.force)
+        log("--- خلص %s: %s ---"
+            % (datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), out["state"]))
         print("تحديث تلقائي: %s — %s (المكتبة: %d)"
               % (AUTO_AR.get(out["state"], out["state"]), out["note"], out["after"]))
         return 0
@@ -559,7 +612,7 @@ def cmd_discover(args):
         pool, rejected = [], []
         for query in config["queries"]:
             try:
-                found = mizan_discover.search(query, config["per_query"], cookies=args.cookies)
+                found = mizan_discover.search(query, config["per_query"])
             except mizan_net.NetError as exc:
                 print("  بحث فشل (%s): %s" % (query, exc))
                 continue
@@ -584,7 +637,7 @@ def cmd_discover(args):
         print("\n  ده تشغيل تجريبي: مفيش تحميل ومفيش إضافة.")
         return 0
 
-    result = mizan_discover.run(config, cookies=args.cookies)
+    result = mizan_discover.run(config)
     if result.get("busy"):
         print("\n  فيه بناء مكتبة شغال دلوقتي. استنى يخلص وشغّل تاني.")
         return 0
@@ -865,7 +918,7 @@ def cmd_selftest(args):
             mizan_refs.clear()
             today = datetime.date.today()
 
-            def fake_search(query, limit, cookies=None):
+            def fake_search(query, limit):
                 return [
                     {"id": "v1", "title": "شغال", "url": "https://x/watch?v=v1",
                      "duration": 60, "views": 250000,
@@ -885,7 +938,7 @@ def cmd_selftest(args):
                      "channel": "قناة", "query": query},
                 ]
 
-            def fake_fetch(url, workdir, cookies=None, max_height=1080):
+            def fake_fetch(url, workdir, cookies=None, max_height=1080, manual=True):
                 target = os.path.join(workdir, url.rsplit("=", 1)[-1] + ".mp4")
                 shutil.copyfile(made["wide"] if url.endswith("=h1") else made["speech"], target)
                 return target
@@ -910,6 +963,33 @@ def cmd_selftest(args):
                   "count=%s discovered=%s" % (status["count"], status["discovered"]))
             fresh, _msg = mizan_discover.due_for_refresh(7)
             check("اكتشاف: مفيش تحديث قبل أسبوع", fresh is False, "due=%s" % fresh)
+
+            # السجل: قبول برقمه، رفض بسببه، وتشغيل ملقاش حاجة
+            os.environ["MIZAN_DATA"] = os.path.join(folder, "lib-log")
+            mizan_refs.clear()
+            collected = []
+            mizan_discover.run(config, log=lambda line, *a: collected.append(str(line)))
+            accepted_lines = [l for l in collected if "اتضاف ·" in l]
+            rejected_lines = [l for l in collected if "اتخطى الفلتر" in l and "السبب:" in l]
+            closing = [l for l in collected if "خلص:" in l]
+            check("سجل: التشغيل بيكتب اللي اتضاف بمساره",
+                  bool(accepted_lines) and "https://x/watch?v=v1" in accepted_lines[0],
+                  accepted_lines[0][:60] if accepted_lines else "مفيش")
+            measured_out = [l for l in collected if "اتخطى: مش طولي" in l]
+            check("سجل: التشغيل بيكتب اللي اترفض وسببه",
+                  bool(rejected_lines) and any("قليل" in l for l in rejected_lines)
+                  and bool(measured_out),
+                  rejected_lines[0][:60] if rejected_lines else "مفيش")
+            check("سجل: التشغيل بيسيب سطر ختامي",
+                  bool(closing) and "اتضاف" in closing[-1], closing[-1][:60] if closing else "مفيش")
+
+            mizan_discover.search = lambda q, l: []
+            mizan_refs.clear()
+            empty = []
+            mizan_discover.run(config, log=lambda line, *a: empty.append(str(line)))
+            check("سجل: تشغيل ملقاش حاجة بيقولها بالصراحة",
+                  any("مفيش حاجة جديدة اتضافت" in l for l in empty)
+                  and any("خلص:" in l for l in empty), "")
         finally:
             mizan_discover.search = saved_search
             mizan_net.fetch = saved_fetch
@@ -957,11 +1037,38 @@ def cmd_selftest(args):
             os.environ["FAKE_STATE"] = state_file
             os.environ["FAKE_LOG"] = call_log
 
-            xml = mizan_autoupdate.task_xml(start="2026-12-14T09:00:00")
-            check("تحديث تلقائي: أسبوعي + عند الدخول + بيلحق اللي فاته",
-                  "<Sunday />" in xml and "<LogonTrigger>" in xml
-                  and "<StartWhenAvailable>true</StartWhenAvailable>" in xml
+            os.environ["USERNAME"] = "Fantastic"
+            os.environ["USERDOMAIN"] = "LAPTOP"
+            try:
+                xml = mizan_autoupdate.task_xml(
+                    starts=["2026-12-14T09:00:00", "2026-12-14T15:00:00",
+                            "2026-12-14T21:00:00"])
+            finally:
+                os.environ.pop("USERNAME", None)
+                os.environ.pop("USERDOMAIN", None)
+            check("تحديث تلقائي: تلات مرات في اليوم، كل واحدة يومية",
+                  xml.count("<CalendarTrigger>") == 3
+                  and xml.count("<ScheduleByDay>") == 3
+                  and xml.count("<DaysInterval>1</DaysInterval>") == 3
+                  and "2026-12-14T09:00:00" in xml and "2026-12-14T15:00:00" in xml
+                  and "2026-12-14T21:00:00" in xml,
+                  "triggers=%d" % xml.count("<CalendarTrigger>"))
+            check("تحديث تلقائي: بيلحق الفايت ومش بيتوقف على البطارية",
+                  "<StartWhenAvailable>true</StartWhenAvailable>" in xml
+                  and "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" in xml
+                  and "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>" in xml
                   and "discover --auto" in xml, "")
+            check("تحديث تلقائي: مفيش تشغيل عند الدخول في المهمة دي",
+                  "<LogonTrigger>" not in xml, "")
+            check("تحديث تلقائي: الحساب مكتوب في المهمة بأقل صلاحية",
+                  "<UserId>LAPTOP\\Fantastic</UserId>" in xml
+                  and "<RunLevel>LeastPrivilege</RunLevel>" in xml
+                  and "<LogonType>InteractiveToken</LogonType>" in xml, "")
+            fires = [mizan_autoupdate.next_fire(at) for at in mizan_autoupdate.FIRE_TIMES]
+            now_stamp = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:00")
+            check("تحديث تلقائي: المواعيد كلها جاية وثلاثتهم مختلفين",
+                  len(set(fires)) == 3 and all(f > now_stamp for f in fires),
+                  ",".join(fires))
 
             def sched_calls():
                 if not os.path.isfile(call_log):
@@ -1013,7 +1120,7 @@ def cmd_selftest(args):
             builtins.input = lambda *a, **k: (_ for _ in ()).throw(
                 AssertionError("سأل وهو المفروض ميسألش"))
 
-            mizan_discover.search = lambda q, l, cookies=None: []
+            mizan_discover.search = lambda q, l: []
             quiet = mizan_discover.auto_refresh(quiet_cfg, log=lambda *a, **k: None, force=True)
             ids = sorted(ref["video_id"] for ref in mizan_refs.load()["refs"])
             check("تحديث تلقائي: مفيش جديد = المكتبة زي ما هي",
@@ -1022,7 +1129,7 @@ def cmd_selftest(args):
             check("تحديث تلقائي: المحاولة بتتسجل حتى لو مفيش جديد",
                   (mizan_autoupdate.read_record() or {}).get("result") == "nothing", "")
 
-            def trap(q, l, cookies=None):
+            def trap(q, l):
                 raise AssertionError("بحث وهو المفروض ميبحثش")
 
             mizan_discover.search = trap
@@ -1033,7 +1140,7 @@ def cmd_selftest(args):
             mizan_refs.save(base)
             before_bytes = open(mizan_refs.store_path(), "rb").read()
 
-            def boom(q, l, cookies=None):
+            def boom(q, l):
                 raise mizan_net.NetError("الشبكة واقفة")
 
             mizan_discover.search = boom
@@ -1047,7 +1154,7 @@ def cmd_selftest(args):
 
             # a candidate that passes the gates and is then filtered out is
             # "nothing", not a failure
-            def horizontal_only(q, l, cookies=None):
+            def horizontal_only(q, l):
                 return [{"id": "hz1", "title": "افقي", "url": "https://x/watch?v=hz1",
                          "duration": 60, "views": 90000,
                          "upload_date": datetime.date.today(),
@@ -1055,7 +1162,7 @@ def cmd_selftest(args):
 
             mizan_discover.search = horizontal_only
             saved_fetch = mizan_net.fetch
-            mizan_net.fetch = lambda url, workdir, cookies=None, max_height=1080: shutil.copyfile(
+            mizan_net.fetch = lambda url, workdir, cookies=None, max_height=1080, manual=True: shutil.copyfile(
                 made["wide"], os.path.join(workdir, "hz1.mp4"))
             try:
                 hz = mizan_discover.auto_refresh(quiet_cfg, log=lambda *a, **k: None, force=True)
@@ -1067,7 +1174,7 @@ def cmd_selftest(args):
             os.environ["MIZAN_DATA"] = os.path.join(folder, "auto2")
             mizan_refs.save(base)
             logfile = os.path.join(folder, "auto.log")
-            mizan_discover.search = lambda q, l, cookies=None: []
+            mizan_discover.search = lambda q, l: []
             buffer = io.StringIO()
             with contextlib.redirect_stdout(buffer):
                 code = main(["discover", "--auto", "--log", logfile])
@@ -1567,6 +1674,63 @@ def cmd_selftest(args):
                 else:
                     os.environ[key] = value
 
+        # الكوكيز: مش موجودة في مسار الجمع، وموجودة في الأوامر اليدوية
+        discover_help = ""
+        analyze_help = ""
+        for argv, which in ((["discover", "--help"], "discover"), (["analyze", "--help"], "analyze")):
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    main(argv)
+            except SystemExit:
+                pass
+            if which == "discover":
+                discover_help = buf.getvalue()
+            else:
+                analyze_help = buf.getvalue()
+        collector_src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                          "mizan_discover.py"), encoding="utf-8").read()
+        check("كوكيز: مش موجودة في discover ولا في مسار الجمع",
+              "--cookies" not in discover_help and "cookies" not in collector_src, "")
+        check("كوكيز: لسه موجودة في الأوامر اليدوية",
+              "--cookies" in analyze_help, "")
+        auto_msg = mizan_net._explain("Sign in to confirm you are not a bot",
+                                      "https://www.youtube.com/watch?v=x", manual=False)
+        hand_msg = mizan_net._explain("Sign in to confirm you are not a bot",
+                                      "https://www.youtube.com/watch?v=x", manual=True)
+        check("كوكيز: رسالة التشغيل التلقائي بتقول الحل اليدوي مش فلاج مش موجود",
+              "mizan refs add" in auto_msg and auto_msg != hand_msg
+              and "mizan refs add" not in hand_msg, "")
+
+        # كتب: قايمة منفصلة، مفيش شبكة ولا شراء
+        saved_books_data = os.environ.get("MIZAN_DATA")
+        os.environ["MIZAN_DATA"] = os.path.join(folder, "books")
+        try:
+            _one, created = mizan_books.add("كتاب تجريبي", author="مؤلف", edition="٢",
+                                            why="محتاجه في المرجع", priority=1)
+            mizan_books.add("كتاب تاني", priority=3)
+            _again, created_again = mizan_books.add("كتاب تجريبي", priority=2)
+            table = mizan_books.as_markdown()
+            check("كتب: بتتضاف وبتتحدّث مش بتتكرر",
+                  created and not created_again and table.count("كتاب تجريبي") == 1, "")
+            check("كتب: كل كتاب ليه عنوان وطبعة ومؤلف وليه وأولوية",
+                  "مؤلف" in table and "٢" in table and "محتاجه في المرجع" in table
+                  and "مهم" in table and "| 1 |" in table, "")
+            check("كتب: بتترتب بالأولوية",
+                  table.index("كتاب تجريبي") < table.index("كتاب تاني"), "")
+            gone = mizan_books.remove(1)
+            check("كتب: بيتشال بالرقم", gone is not None and len(mizan_books.rows()) == 1, "")
+            books_src = open(mizan_books.__file__, encoding="utf-8").read()
+            check("كتب: الملف جوه data ومفيش فيه شبكة ولا شراء",
+                  mizan_books.store_path().endswith("books.json")
+                  and "urllib" not in books_src and "subprocess" not in books_src
+                  and "requests" not in books_src, "")
+        finally:
+            if saved_books_data is None:
+                os.environ.pop("MIZAN_DATA", None)
+            else:
+                os.environ["MIZAN_DATA"] = saved_books_data
+
         # links
         check("رابط: بيتميز عن المسار", mizan_net.is_url("https://x.com/a")
               and not mizan_net.is_url("C:\\a.mp4"), "")
@@ -1727,7 +1891,6 @@ def main(argv):
     p.add_argument("--limit", type=int)
     p.add_argument("--max", type=int)
     p.add_argument("--min-views", type=int)
-    p.add_argument("--cookies")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--force", action="store_true")
     p.add_argument("--auto", action="store_true")
@@ -1736,8 +1899,8 @@ def main(argv):
 
     p = subs.add_parser("autoupdate")
     p.add_argument("action", choices=["enable", "disable", "status"])
-    p.add_argument("--at", default=mizan_autoupdate.DEFAULT_AT)
-    p.add_argument("--day", default=mizan_autoupdate.DEFAULT_DAY)
+    p.add_argument("--times", default=",".join(mizan_autoupdate.FIRE_TIMES),
+                   help="مواعيد التشغيل كل يوم، مفصولة بفاصلة (افتراضي 09:00,15:00,21:00)")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_autoupdate)
 
@@ -1755,6 +1918,17 @@ def main(argv):
 
     p = subs.add_parser("library")
     p.set_defaults(func=cmd_library)
+
+    p = subs.add_parser("books")
+    p.add_argument("action", nargs="?", default="list",
+                   choices=["list", "add", "remove", "path"])
+    p.add_argument("--title")
+    p.add_argument("--author")
+    p.add_argument("--edition")
+    p.add_argument("--why")
+    p.add_argument("--priority", type=int, default=2)
+    p.add_argument("--index", type=int)
+    p.set_defaults(func=cmd_books)
 
     p = subs.add_parser("version")
     p.set_defaults(func=cmd_version)
