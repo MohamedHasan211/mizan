@@ -144,7 +144,7 @@ def syllables(env, spans):
     return len(inside)
 
 
-def analyse(wav_path):
+def analyse(wav_path, trace=False):
     samples, rate = load_wav(wav_path)
     duration = len(samples) / float(rate) if rate else 0.0
     env = envelope(samples, rate)
@@ -178,4 +178,15 @@ def analyse(wav_path):
     }
     result["syllables_per_s"] = (round(result["syllables"] / speech, 2) if speech else 0.0)
     result["pauses_per_min"] = (round(len(pauses) / (duration / 60.0), 1) if duration else 0.0)
+    if trace:
+        # every number above has a place inside the video; this is where.
+        result["trace"] = {
+            "speech_spans": [[round(a, 2), round(b, 2)] for a, b in spans],
+            "pauses": [
+                {"start": round(spans[i][1], 2), "end": round(spans[i + 1][0], 2),
+                 "dur": round(spans[i + 1][0] - spans[i][1], 2)}
+                for i in range(len(spans) - 1)
+                if spans[i + 1][0] - spans[i][1] >= PAUSE_S
+            ],
+        }
     return result
