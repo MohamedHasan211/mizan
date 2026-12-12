@@ -16,11 +16,16 @@ def body(python, script, folder):
     lines = [
         "@echo off",
         "setlocal",
+        'set "MIZAN_OLDCP="',
+        'for /f "tokens=2 delims=:" %%a in (\'chcp\') do set "MIZAN_OLDCP=%%a"',
         "chcp 65001 >nul",
         'set "PYTHONIOENCODING=utf-8"',
         'set "PYTHONUTF8=1"',
         'cd /d "%s"' % folder,
         '"%s" "%s" %%*' % (python, script),
+        'set "MIZAN_CODE=%ERRORLEVEL%"',
+        'if defined MIZAN_OLDCP chcp %MIZAN_OLDCP% >nul',
+        "exit /b %MIZAN_CODE%",
     ]
     return "\r\n".join(lines) + "\r\n"
 
@@ -74,9 +79,14 @@ def verify(path, python=None, script=None):
         stripped = line.strip()
         if stripped.startswith(("import ", "from ", "def ", "#!")):
             return False, "فيه سطر كود بايثون جوه ملف الـcmd: %s" % stripped[:40]
-    last = lines[-1]
-    if not (last.startswith('"') and "%*" in last):
-        return False, "آخر سطر مش نداء للمحرك بالمعاملات: %s" % last[:60]
+    calls = [i for i, line in enumerate(lines)
+             if line.strip().startswith('"') and line.strip().endswith("%*")]
+    if not calls:
+        return False, "مفيش سطر بينادي المحرك بالمعاملات (%*)."
+    if not lines[-1].strip().lower().startswith("exit /b"):
+        return False, "آخر سطر مش exit /b — كود الخروج هيتوه: %s" % lines[-1][:60]
+    if calls[0] != len(lines) - 4:
+        return False, "نداء المحرك مش في مكانه قبل استرجاع كود الصفحة."
     return True, ""
 
 
