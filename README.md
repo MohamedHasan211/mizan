@@ -76,6 +76,7 @@ mizan analyze "D:\video.mp4"                        أرقام الفيديو ل
 mizan analyze "D:\videos" --csv numbers.csv          فولدر كامل في جدول CSV
 mizan selftest                                      فحص الأداة نفسها
 mizan doctor                                        ffmpeg وبايثون والمراجع
+mizan launcher --check                              الأمر mizan سليم ولا لأ
 ```
 
 من غير أوامر: `run.bat` بيفتح قايمة.
@@ -209,6 +210,8 @@ mizan analyze "D:\v.mp4" --no-asr     من غير تفريغ (أسرع)
 mizan analyze "D:\v.mp4" --lang ar    لغة التفريغ (افتراضي ar)
 mizan doctor                           بيقول المحرك موجود ولا لأ وفين يتحط
 ```
+- بيدوّر كمان جوّه Rakza اللي فكّت في فولدر Rakza (`Rakza\Rakza\resources\app\vendor\whisper`)،
+  لأن زيب الإصدار بيفك كده.
 - التفريغ بيتم على الجهاز، من غير نت، ومبيترفعش.
 - بيتخزن في `data\transcripts\`، فمبيتعادش لنفس الملف.
 - كل سطر من التفريغ بيطلع بتوقيته (من كام لكام) في التقرير وفي `--json`.
