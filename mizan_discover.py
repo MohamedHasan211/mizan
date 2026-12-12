@@ -257,13 +257,15 @@ def _run_locked(config, cookies, log, today, measure):
     known = {ref.get("video_id") for ref in data["refs"] if ref.get("video_id")}
     seen = set()
     pool, rejected = [], []
+    failed_search, failed_fetch = [], []
     searches_ok = 0
     for query in config["queries"]:
         _touch_lock()
         try:
             found = search(query, config["per_query"], cookies=cookies)
         except mizan_net.NetError as exc:
-            log("  بحث فشل (%s): %s" % (query, exc))
+            failed_search.append((query, str(exc)))
+            log("  بحث فشل · المصدر: YouTube · الاستعلام: %s · السبب: %s" % (query, exc))
             continue
         searches_ok += 1
         log("  %s: %d نتيجة" % (query, len(found)))
@@ -286,7 +288,9 @@ def _run_locked(config, cookies, log, today, measure):
                 path = mizan_net.fetch(candidate["url"], work, cookies=cookies)
             except mizan_net.NetError as exc:
                 rejected.append((candidate, "fetch"))
-                log("    اتخطى: %s" % exc)
+                failed_fetch.append((candidate["url"], str(exc)))
+                log("    اتخطى التحميل · المصدر: %s · الرابط: %s · السبب: %s"
+                    % (candidate.get("channel") or "YouTube", candidate["url"], exc))
                 continue
             try:
                 metrics = measure(path)
@@ -328,16 +332,21 @@ def _run_locked(config, cookies, log, today, measure):
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
+    if failed_search or failed_fetch:
+        log("  فشل: %d بحث و%d تحميل — كل واحد مذكور فوق بمصدره وسببه."
+            % (len(failed_search), len(failed_fetch)))
     if not searches_ok and not added:
         # every search failed: this is not a refresh, so nothing on disk changes.
         log("  كل عمليات البحث فشلت — مفيش حاجة اتكتبت.")
         return {"added": [], "rejected": rejected, "found": len(pool), "kept": len(kept),
-                "searches_ok": 0, "saved": False}
+                "searches_ok": 0, "saved": False, "failed_search": failed_search,
+                "failed_fetch": failed_fetch}
     data["last_run"] = today.isoformat()
     data["config"] = {k: config[k] for k in ("niche", "min_views", "max_duration", "queries")}
     _save_merged(data)
     return {"added": added, "rejected": rejected, "found": len(pool), "kept": len(kept),
-            "searches_ok": searches_ok, "saved": True}
+            "searches_ok": searches_ok, "saved": True, "failed_search": failed_search,
+            "failed_fetch": failed_fetch}
 
 
 def auto_refresh(config=None, log=print, today=None, force=False,
@@ -367,13 +376,16 @@ def auto_refresh(config=None, log=print, today=None, force=False,
                 "note": "فيه بناء مكتبة شغال دلوقتي. المحاولة اتسجلت.", "searches_ok": 0}
     after = len(mizan_refs.load()["refs"])
     added = len(result["added"])
+    problems = len(result.get("failed_search") or []) + len(result.get("failed_fetch") or [])
     if not result["searches_ok"]:
-        state, note = "failed", "كل عمليات البحث فشلت. المكتبة زي ما هي."
+        state = "failed"
+        note = "كل عمليات البحث فشلت (%d). المكتبة زي ما هي." % problems
     elif added:
         state, note = "added", "اتضاف %d مرجع جديد." % added
     elif [r for r in result["rejected"] if r[1] in ("fetch", "measure")]:
         state = "failed"
-        note = ("%d فيديو عدّى الفلتر والتحميل أو القياس فشل. المكتبة زي ما هي."
+        note = ("%d فيديو عدّى الفلتر والتحميل أو القياس فشل. المكتبة زي ما هي. "
+                "التفاصيل في السجل: كل مصدر وسببه."
                 % len([r for r in result["rejected"] if r[1] in ("fetch", "measure")]))
     else:
         state, note = "nothing", "مفيش جديد عدّى الفلتر. المكتبة زي ما هي."
