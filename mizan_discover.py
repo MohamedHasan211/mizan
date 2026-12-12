@@ -16,6 +16,7 @@ import shutil
 import time
 
 import mizan_autoupdate
+import mizan_media
 import mizan_metrics
 import mizan_net
 import mizan_refs
@@ -281,7 +282,7 @@ def _run_locked(config, cookies, log, today, measure):
     added = []
     for candidate in kept:
         _touch_lock()
-        work = tempfile.mkdtemp(prefix="mizan-ref-")
+        work = mizan_media.work_dir("mizan-ref-")
         try:
             log("  بيقيس: %s" % (candidate["title"][:60] or candidate["id"]))
             try:
