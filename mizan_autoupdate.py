@@ -26,6 +26,8 @@ WATCH_NAME = "mizan-watch"
 TASKS = {"autoupdate": TASK_NAME, "watch": WATCH_NAME}
 DEFAULT_AT = "09:00"
 DEFAULT_DAY = "SUN"
+# تلات مرات في اليوم، كلهم في وقت يكون فيه الجهاز شغال ومفتوح.
+FIRE_TIMES = ("09:00", "15:00", "21:00")
 
 DAYS = {
     "SUN": "Sunday", "MON": "Monday", "TUE": "Tuesday", "WED": "Wednesday",
@@ -119,41 +121,61 @@ def next_start(day=DEFAULT_DAY, at=DEFAULT_AT, today=None):
     return "%sT%02d:%02d:00" % (day_at.isoformat(), hour, minute)
 
 
-def task_xml(python=None, script=None, day=DEFAULT_DAY, at=DEFAULT_AT, start=None):
-    """The task definition: once a week, once after logon, and it catches up."""
+def next_fire(at=DEFAULT_AT, now=None):
+    """The next time that clock time comes round, as a task StartBoundary."""
+    hour, minute = _parse_at(at)
+    now = now or datetime.datetime.now()
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if target <= now:
+        target += datetime.timedelta(days=1)
+    return target.strftime("%Y-%m-%dT%H:%M:00")
+
+
+def _principal():
+    """The account the task runs under: him, not the system, no stored password."""
+    user = os.environ.get("USERNAME") or ""
+    domain = os.environ.get("USERDOMAIN") or ""
+    who = ("%s\\%s" % (domain, user)) if (user and domain) else user
+    lines = ['  <Principals>', '    <Principal id="Author">']
+    if who:
+        lines.append("      <UserId>%s</UserId>" % escape(who))
+    lines += ["      <LogonType>InteractiveToken</LogonType>",
+              "      <RunLevel>LeastPrivilege</RunLevel>",
+              "    </Principal>", "  </Principals>"]
+    return "\n".join(lines)
+
+
+def task_xml(python=None, script=None, times=FIRE_TIMES, starts=None):
+    """Three fires a day, and Windows catches up any fire it missed.
+
+    StartWhenAvailable is what makes a missed fire (machine asleep, screen
+    locked, user logged off) run as soon as the machine is available again.
+    The work itself is age-gated and adds only, so a caught-up fire and a
+    normal fire do the same thing and neither can damage the library.
+    """
     python = python or sys.executable
     script = script or os.path.join(tool_dir(), "mizan.py")
-    start = start or next_start(day, at)
-    weekday = DAYS[str(day).upper()]
+    times = tuple(times or FIRE_TIMES)
+    starts = starts or [next_fire(at) for at in times]
     args = '"%s" discover --auto' % script
+    triggers = "\n".join(
+        """    <CalendarTrigger>
+      <StartBoundary>%s</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>""" % escape(start) for start in starts)
     return """<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Author>mizan</Author>
-    <Description>mizan: تحديث مكتبة المراجع لوحده. الأمر: mizan autoupdate disable</Description>
+    <Description>mizan: تحديث مكتبة المراجع %s كل يوم. الأمر: mizan autoupdate disable</Description>
   </RegistrationInfo>
   <Triggers>
-    <CalendarTrigger>
-      <StartBoundary>%(start)s</StartBoundary>
-      <Enabled>true</Enabled>
-      <ScheduleByWeek>
-        <DaysOfWeek>
-          <%(weekday)s />
-        </DaysOfWeek>
-        <WeeksInterval>1</WeeksInterval>
-      </ScheduleByWeek>
-    </CalendarTrigger>
-    <LogonTrigger>
-      <Enabled>true</Enabled>
-      <Delay>PT5M</Delay>
-    </LogonTrigger>
+%s
   </Triggers>
-  <Principals>
-    <Principal id="Author">
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
+%s
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
@@ -175,19 +197,14 @@ def task_xml(python=None, script=None, day=DEFAULT_DAY, at=DEFAULT_AT, start=Non
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>%(python)s</Command>
-      <Arguments>%(args)s</Arguments>
-      <WorkingDirectory>%(workdir)s</WorkingDirectory>
+      <Command>%s</Command>
+      <Arguments>%s</Arguments>
+      <WorkingDirectory>%s</WorkingDirectory>
     </Exec>
   </Actions>
 </Task>
-""" % {
-        "start": escape(start),
-        "weekday": weekday,
-        "python": escape(python),
-        "args": escape(args),
-        "workdir": escape(tool_dir()),
-    }
+""" % (" و".join(times), triggers, _principal(),
+       escape(python), escape(args), escape(tool_dir()))
 
 
 def watch_xml(python=None, script=None):
@@ -254,23 +271,27 @@ def watch_xml(python=None, script=None):
     }
 
 
-def enable(day=DEFAULT_DAY, at=DEFAULT_AT, dry_run=False, log=print, kind="autoupdate"):
+def enable(times=FIRE_TIMES, dry_run=False, log=print, kind="autoupdate"):
     """Register the task. Returns {"ok": bool, "message": str, ...}."""
     exe = schtasks()
     name = task_name(kind)
-    if not exe:
-        return {"ok": False, "reason": "no-scheduler",
-                "message": "مفيش schtasks على الجهاز. الجدولة على ويندوز بس."}
     if kind == "watch":
         start = ""
         xml = watch_xml()
     else:
-        start = next_start(day, at)
-        xml = task_xml(day=day, at=at, start=start)
+        times = tuple(times or FIRE_TIMES)
+        start = ", ".join(next_fire(at) for at in times)
+        xml = task_xml(times=times)
     if dry_run:
+        # تجريبي: بيوري المهمة والأمر من غير ما يسجّل، وكمان على جهاز من غير جدولة
         return {"ok": True, "dry_run": True, "xml": xml, "start": start,
-                "command": exe + ["/Create", "/TN", name, "/XML", xml_path(kind), "/F"],
+                "times": list(times) if kind != "watch" else [],
+                "command": (exe or ["schtasks"]) + ["/Create", "/TN", name, "/XML",
+                                                    xml_path(kind), "/F"],
                 "message": "تجريبي: مفيش حاجة اتسجلت."}
+    if not exe:
+        return {"ok": False, "reason": "no-scheduler",
+                "message": "مفيش schtasks على الجهاز. الجدولة على ويندوز بس."}
     path = xml_path(kind)
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -289,9 +310,9 @@ def enable(day=DEFAULT_DAY, at=DEFAULT_AT, dry_run=False, log=print, kind="autou
     if kind == "watch":
         return {"ok": True, "start": start, "message":
                 "التشغيل الدايم متسجل: بيبدأ مع الدخول، ولو وقع ويندوز بيعيد تشغيله."}
-    return {"ok": True, "start": start, "message":
-            "التحديث التلقائي متسجل: كل يوم %s الساعة %s، وبعد الدخول بخمس دقايق."
-            % (DAYS_AR[str(day).upper()], at)}
+    return {"ok": True, "start": start, "times": list(times), "message":
+            "التحديث التلقائي متسجل: %s كل يوم. ولو الجهاز كان مقفول أو مقفول الشاشة "
+            "وقت الميعاد، ويندوز بيشغّله أول ما يرجع." % " و".join(times)}
 
 
 def disable(kind="autoupdate"):
@@ -372,8 +393,13 @@ def status(kind="autoupdate"):
             days_since = (datetime.datetime.now() - when).days
         except ValueError:
             days_since = None
+    user = os.environ.get("USERNAME") or ""
+    domain = os.environ.get("USERDOMAIN") or ""
     return {
         "task": name,
+        "account": (("%s\\%s" % (domain, user)) if (user and domain) else user),
+        "times": list(FIRE_TIMES) if kind != "watch" else [],
+        "start_when_available": True,
         "registered": registered,
         "scheduler": bool(exe),
         "last_attempt": (rec or {}).get("last_attempt"),
