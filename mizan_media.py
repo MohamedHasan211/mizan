@@ -35,6 +35,88 @@ def _candidates(name):
         yield found
 
 
+def data_dir():
+    """Where this tool keeps its own files: the same rule as the reference store."""
+    override = os.environ.get("MIZAN_DATA")
+    if override:
+        os.makedirs(override, exist_ok=True)
+        return override
+    here = os.path.dirname(os.path.abspath(__file__))
+    preferred = os.path.join(here, "data")
+    try:
+        os.makedirs(preferred, exist_ok=True)
+        probe = os.path.join(preferred, ".write-test")
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write("ok")
+        os.unlink(probe)
+        return preferred
+    except OSError:
+        fallback = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
+                                "Mizan")
+        os.makedirs(fallback, exist_ok=True)
+        return fallback
+
+
+def work_dir(prefix="mizan-"):
+    """A scratch folder inside the tool, never the system temp.
+
+    The system temp on Windows can come back as an 8.3 short name
+    (C:/Users/FANTAST~1/...) which some tools cannot open, and it can sit on
+    another drive. A folder under the tool's own data is short, real, and his.
+    """
+    base = None
+    try:
+        base = os.path.join(data_dir(), "work")
+        os.makedirs(base, exist_ok=True)
+        probe = os.path.join(base, ".ok")
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write("1")
+        os.unlink(probe)
+    except OSError:
+        base = None
+    return tempfile.mkdtemp(prefix=prefix, dir=base)
+
+
+def filter_path(path):
+    """A path safe to put inside an ffmpeg filter option.
+
+    A filter string splits options on ':', so a Windows path with a drive letter
+    breaks the parser: the colon ends the option. Forward slashes plus an
+    escaped colon fix it.
+    """
+    text = os.path.abspath(path).replace("\\", "/")
+    text = text.replace(":", "\\:")
+    return "'%s'" % text
+
+
+_FILTERS = None
+
+
+def filters():
+    """The filter names this ffmpeg build actually has."""
+    global _FILTERS
+    if _FILTERS is None:
+        out = run_out([find_tool(EXE), "-hide_banner", "-filters"])
+        names = set()
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and not line.startswith("Filters:"):
+                names.add(parts[1])
+        _FILTERS = names
+    return _FILTERS
+
+
+def require_filters(*names):
+    """Say which filter is missing instead of dying inside a filter graph."""
+    have = filters()
+    missing = [name for name in names if name not in have]
+    if missing:
+        raise MediaError(
+            "نسخة ffmpeg اللي على الجهاز مفيهاش الفلاتر: %s. "
+            "نزّل نسخة كاملة (gpl) أو شيل MIZAN_FFMPEG لو بيشاور على نسخة ناقصة."
+            % ", ".join(missing))
+
+
 def find_tool(name):
     for cand in _candidates(name):
         if os.path.isfile(cand) and os.access(cand, os.X_OK):
@@ -127,8 +209,9 @@ def probe(path):
 
 def loudness(path):
     """EBU R128 integrated loudness, loudness range and true peak."""
+    require_filters("loudnorm")
     err = run([find_tool(EXE), "-nostdin", "-hide_banner", "-nostats", "-i", path,
-               "-af", "loudnorm=print_format=json", "-f", "null", os.devnull])
+               "-af", "loudnorm=print_format=json", "-f", "null", "-"])
     block = re.search(r"\{[^{}]*\}", err, re.S)
     if not block:
         return {}
@@ -148,8 +231,8 @@ def loudness(path):
 
 def decode_pcm(path, rate=8000):
     """Mono PCM wav in a temp file, for the envelope and pace analysis."""
-    handle, wav = tempfile.mkstemp(prefix="mizan-", suffix=".wav")
-    os.close(handle)
+    folder = work_dir("mizan-audio-")
+    wav = os.path.join(folder, "audio.wav")
     try:
         run([find_tool(EXE), "-nostdin", "-v", "error", "-y", "-i", path,
              "-vn", "-ac", "1", "-ar", str(rate), "-f", "wav", wav])
@@ -161,7 +244,7 @@ def decode_pcm(path, rate=8000):
 
 def _series(path, vf, key, txt):
     run([find_tool(EXE), "-nostdin", "-v", "error", "-i", path, "-vf", vf,
-         "-f", "null", os.devnull])
+         "-f", "null", "-"])
     values = []
     times = []
     if os.path.exists(txt):
@@ -179,9 +262,10 @@ def _series(path, vf, key, txt):
 
 def motion(path, workdir, width=180):
     """Per-frame luma difference to the previous frame: how much the picture moves."""
+    require_filters("scale", "format", "tblend", "signalstats", "metadata")
     vf = ("scale=%d:-2,format=gray,tblend=all_mode=difference,"
           "signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=%s"
-          % (width, os.path.join(workdir, "motion.txt")))
+          % (width, filter_path(os.path.join(workdir, "motion.txt"))))
     values, _ = _series(path, vf, "lavfi.signalstats.YAVG",
                         os.path.join(workdir, "motion.txt"))
     return values
@@ -189,9 +273,10 @@ def motion(path, workdir, width=180):
 
 def scene_scores(path, workdir, width=180):
     """Per-frame scene-change score. A cut is a score above CUT_THRESHOLD."""
+    require_filters("scale", "select", "metadata")
     vf = ("scale=%d:-2,select='gte(scene,0)',"
           "metadata=print:key=lavfi.scene_score:file=%s"
-          % (width, os.path.join(workdir, "scene.txt")))
+          % (width, filter_path(os.path.join(workdir, "scene.txt"))))
     values, _ = _series(path, vf, "lavfi.scene_score",
                         os.path.join(workdir, "scene.txt"))
     return values
