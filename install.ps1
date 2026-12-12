@@ -40,6 +40,7 @@ function Test-Python($exe) {
     } catch { return $false }
 }
 
+$selfTestFailed = $false
 Say "mizan install"
 Say "  الفولدر: $Path"
 
@@ -76,7 +77,9 @@ Say "  بايثون: $python"
 
 # ---------------------------------------------------------------- 2. الملفات
 New-Item -ItemType Directory -Force -Path $Path | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $Path "data") | Out-Null
+foreach ($folder in @("data", "data\work", "inbox", "reports", "vendor\whisper")) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $Path $folder) | Out-Null
+}
 
 # كل ملفات .py بتتنسخ، مش ليستة مكتوبة بإيد: لو اتضاف موديول جديد
 # بيتنسخ لوحده ومش ممكن التثبيت يطلع أداة ناقصة.
@@ -217,7 +220,13 @@ $test = & $python (Join-Path $Path "mizan.py") selftest 2>&1
 $test | ForEach-Object { Write-Host "    $_" }
 $code = $LASTEXITCODE
 Pop-Location
-if ($code -ne 0) { Fail "الفحص الذاتي فشل. الأداة مش جاهزة، ومش هقول إنها اتركبت." }
+$selfTestFailed = $false
+if ($code -ne 0) {
+    $selfTestFailed = $true
+    Say ""
+    Say "  تحذير: الفحص الذاتي فشل على الجهاز ده." -ForegroundColor Yellow
+    Say "  الملفات اتركبت وهتشتغل، بس القياس مش مضمون. السطر اللي فوق فيه السبب." -ForegroundColor Yellow
+}
 
 # ---------------------------------------------------------------- 5. PATH
 if (-not $NoPath) {
@@ -282,4 +291,9 @@ Say "  mizan autostart status                    (المراقب شغال ولا
 Say ""
 Say "فولدرك: $Path\inbox"
 Say "  حط فيه أي فيديو، والتقرير بيفتح لوحده. مفيش أمر يتكتب."
+if ($selfTestFailed) {
+    Say ""
+    Say "الفحص الذاتي فشل — ابعت آخر ٥ سطور من اللي فوق."
+    exit 1
+}
 exit 0
