@@ -40,7 +40,7 @@ import mizan_refs
 import mizan_report
 import mizan_watch
 
-VERSION = "2.5"
+VERSION = "2.6"
 FILL = "·"
 
 for _stream in (sys.stdout, sys.stderr):
@@ -1484,14 +1484,19 @@ def cmd_selftest(args):
             with open(cpl, "w", encoding="utf-8") as fh:
                 fh.write("x")
             os.environ["MIZAN_WHISPER"] = cpl
-            cpl_found = mizan_asr.find_cli()[0]
+            cpl_found, cpl_tried = mizan_asr.find_cli()
             real_engine = os.path.join(folder, "whisper-cli.exe")
             with open(real_engine, "wb") as fh:
                 fh.write(b"\x00")
             os.environ["MIZAN_WHISPER"] = real_engine
             real_found = mizan_asr.find_cli()[0]
+            # على جهاز فيه محرك حقيقي، رفض الـoverride معناه إن البحث بيكمّل
+            # ويلاقي المحرك بتاع الجهاز — فمينفعش نشترط إن مفيش حاجة اتلاقت.
+            # الشرط الصح: الـcpl نفسه مايترجعش أبداً، واسم المحرك الصح يعدي.
             check("كلمات: main.cpl مبيتحسبش محرك، والاسم الصح بيعدي",
-                  cpl_found is None and real_found == real_engine,
+                  cpl_found != cpl and cpl in cpl_tried
+                  and not mizan_asr.looks_like_engine(cpl)
+                  and real_found == real_engine,
                   "cpl=%s real=%s" % (cpl_found, real_found))
 
             page = mizan_report.build(said, mizan_refs.compare(said, {"refs": []}), 0, [],
