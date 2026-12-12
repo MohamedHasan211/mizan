@@ -20,6 +20,20 @@ import mizan_refs
 
 CLI_NAMES = ("whisper-cli.exe", "whisper-cli", "whisper.exe", "whisper",
              "main.exe", "main")
+# exactly these, nothing else: on Windows shutil.which("main") happily returns
+# C:\Windows\System32\main.CPL, which is a Control Panel applet, not whisper.
+ALLOWED_NAMES = frozenset(name.lower() for name in CLI_NAMES)
+
+
+def looks_like_engine(path):
+    """A real executable with exactly one of the names we know."""
+    if not path or not os.path.isfile(path):
+        return False
+    name = os.path.basename(path).lower()
+    if name not in ALLOWED_NAMES:
+        return False
+    extension = os.path.splitext(name)[1]
+    return extension in ("", ".exe")
 MODEL_PREFERENCE = ("base", "small", "medium", "large", "tiny")
 
 
@@ -57,9 +71,6 @@ def rakza_roots():
 
 
 def _cli_candidates():
-    override = os.environ.get("MIZAN_WHISPER")
-    if override:
-        yield override
     here = tool_dir()
     for sub in (("vendor", "whisper"), ("whisper",), ()):
         for name in CLI_NAMES:
@@ -91,11 +102,19 @@ def _cli_candidates():
 def find_cli():
     """(path or None, everything we looked at)."""
     tried = []
+    override = os.environ.get("MIZAN_WHISPER")
+    if override:
+        tried.append(override)
+        # an explicit path from the user is trusted further: a .py is allowed
+        # there so the whole chain can be tested without the real engine.
+        if os.path.isfile(override) and (looks_like_engine(override)
+                                         or override.lower().endswith(".py")):
+            return override, tried
     for candidate in _cli_candidates():
         if not candidate:
             continue
         tried.append(candidate)
-        if os.path.isfile(candidate):
+        if looks_like_engine(candidate):
             return candidate, tried
     return None, tried
 
@@ -255,7 +274,7 @@ def transcribe(video_path, language="ar", timeout=3600, log=None, use_cache=True
         raise RuntimeError(state["reason"])
     cli, model = state["cli"], state["model"]
     prefix = [sys.executable, cli] if cli.lower().endswith(".py") else [cli]
-    work = tempfile.mkdtemp(prefix="mizan-asr-")
+    work = mizan_media.work_dir("mizan-asr-")
     try:
         wav = os.path.join(work, "audio.wav")
         mizan_media.run([mizan_media.find_tool("ffmpeg"), "-v", "error", "-y",
