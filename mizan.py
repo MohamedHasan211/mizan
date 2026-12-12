@@ -39,7 +39,7 @@ import mizan_refs
 import mizan_report
 import mizan_watch
 
-VERSION = "2.2"
+VERSION = "2.3"
 FILL = "·"
 
 for _stream in (sys.stdout, sys.stderr):
@@ -139,7 +139,7 @@ def _measure_url(url, cookies=None, limit=10, want=1, log=print, trace=True, asr
         items = items[:want]
     out = []
     for item in items:
-        work = tempfile.mkdtemp(prefix="mizan-dl-")
+        work = mizan_media.work_dir("mizan-dl-")
         try:
             log("  بينزّل: %s" % (item["title"] or item["id"]))
             path = mizan_net.fetch(item["url"], work, cookies=cookies)
@@ -1170,6 +1170,17 @@ def cmd_selftest(args):
                 else:
                     os.environ[key] = value
 
+        # the Windows failure: a drive colon inside an ffmpeg filter option
+        if os.name == "nt":
+            check("معايرة: مسار فيه نقطتين (زي C: على ويندوز) مبيقطعش الفلتر",
+                  None, "بيتجرب على لينكس بس", skipped=True)
+        else:
+            colon_dir = os.path.join(folder, "a:b")
+            os.makedirs(colon_dir, exist_ok=True)
+            colon_values = mizan_media.motion(made["move"], colon_dir)
+            check("معايرة: مسار فيه نقطتين (زي C: على ويندوز) مبيقطعش الفلتر",
+                  len(colon_values) > 10, "values=%d" % len(colon_values))
+
         # calibration: a signal whose pauses we know exactly
         tone = os.path.join(folder, "calib.mp4")
         _ff(["-f", "lavfi", "-i", "sine=frequency=300:duration=3",
@@ -1409,6 +1420,43 @@ def cmd_selftest(args):
             check("كلمات: بيلاقي محرك Rakza اللي جنبه بدل ما ياخد نسخة",
                   found_cli == rakza_cli and found_model == rakza_model,
                   "cli=%s" % (found_cli,))
+
+            # Windows semantics, tested where they can be tested
+            import re as _re
+            shaped = mizan_media.filter_path("C:/Users/Fantastic/AppData/Local/Temp/x/m.txt")
+            body = shaped[1:-1]
+            check("معايرة: مسار ويندوز بيتكتب في الفلتر بالشكل الصح",
+                  shaped.startswith("'") and shaped.endswith("'")
+                  and "\\" not in body.replace("\\:", "")
+                  and _re.findall(r"(?<!\\):", body) == [],
+                  shaped)
+
+            captured = []
+            saved_run = mizan_media.run
+            mizan_media.run = lambda args, timeout=900: (captured.append(list(args)), "")[1]
+            try:
+                mizan_media.motion(made["move"], folder)
+                mizan_media.loudness(made["speech"])
+            finally:
+                mizan_media.run = saved_run
+            clean = all(("null" in argv and argv[-1] == "-" and os.devnull not in argv)
+                        for argv in captured)
+            check("معايرة: مفيش كتابة على nul — المخرج -f null -", bool(captured) and clean,
+                  "calls=%d" % len(captured))
+
+            cpl = os.path.join(folder, "main.cpl")
+            with open(cpl, "w", encoding="utf-8") as fh:
+                fh.write("x")
+            os.environ["MIZAN_WHISPER"] = cpl
+            cpl_found = mizan_asr.find_cli()[0]
+            real_engine = os.path.join(folder, "whisper-cli.exe")
+            with open(real_engine, "wb") as fh:
+                fh.write(b"\x00")
+            os.environ["MIZAN_WHISPER"] = real_engine
+            real_found = mizan_asr.find_cli()[0]
+            check("كلمات: main.cpl مبيتحسبش محرك، والاسم الصح بيعدي",
+                  cpl_found is None and real_found == real_engine,
+                  "cpl=%s real=%s" % (cpl_found, real_found))
 
             page = mizan_report.build(said, mizan_refs.compare(said, {"refs": []}), 0, [],
                                       [], None, strengths=[], strengths_note="نص")
