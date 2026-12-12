@@ -114,14 +114,14 @@ def _views(entry):
     return None
 
 
-def search(query, limit, cookies=None):
+def search(query, limit):
     """One search, straight through yt-dlp's own search extractor."""
     cmd = mizan_net.find_ytdlp()
     if not cmd:
         raise mizan_net.NetError("yt-dlp مش موجود. شغّل install.ps1 تاني.")
     import subprocess
     args = cmd + ["-J", "--flat-playlist", "ytsearch%d:%s" % (limit, query)]
-    args += mizan_net._common(cookies)
+    args += mizan_net._common()
     proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
     if proc.returncode != 0:
         raise mizan_net.NetError(mizan_net._explain(proc.stderr.decode("utf-8", "replace"),
@@ -240,19 +240,19 @@ def _save_merged(data):
     mizan_refs.save(data)
 
 
-def run(config, cookies=None, log=print, today=None, measure=mizan_metrics.measure):
+def run(config, log=print, today=None, measure=mizan_metrics.measure):
     """Search every query, screen, measure what survives, store it with provenance."""
     if not _take_lock():
         log("  فيه بناء مكتبة شغال دلوقتي — مفيش حاجة اتعملت.")
         return {"busy": True, "added": [], "rejected": [], "found": 0, "kept": 0,
                 "searches_ok": 0, "saved": False}
     try:
-        return _run_locked(config, cookies, log, today, measure)
+        return _run_locked(config, log, today, measure)
     finally:
         _drop_lock()
 
 
-def _run_locked(config, cookies, log, today, measure):
+def _run_locked(config, log, today, measure):
     today = today or datetime.date.today()
     data = mizan_refs.load()
     known = {ref.get("video_id") for ref in data["refs"] if ref.get("video_id")}
@@ -263,7 +263,7 @@ def _run_locked(config, cookies, log, today, measure):
     for query in config["queries"]:
         _touch_lock()
         try:
-            found = search(query, config["per_query"], cookies=cookies)
+            found = search(query, config["per_query"])
         except mizan_net.NetError as exc:
             failed_search.append((query, str(exc)))
             log("  بحث فشل · المصدر: YouTube · الاستعلام: %s · السبب: %s" % (query, exc))
@@ -277,6 +277,13 @@ def _run_locked(config, cookies, log, today, measure):
             pool.append(candidate)
     kept, screened_out = screen(pool, config, known, today)
     rejected.extend(screened_out)
+    # كل اللي اتخطى بيتكتب بسببه: السجل لازم يوضح ليه الحاجة اترفضت
+    for candidate, reason in screened_out[:40]:
+        log("    اتخطى الفلتر · %s · السبب: %s"
+            % ((candidate.get("title") or candidate.get("id"))[:60],
+               REJECT_TEXT.get(reason, reason)))
+    if len(screened_out) > 40:
+        log("    و%d كمان اتخطوا الفلتر، بالسبب نفسه." % (len(screened_out) - 40))
     kept = kept[:config["max_total"]]
 
     added = []
@@ -286,7 +293,7 @@ def _run_locked(config, cookies, log, today, measure):
         try:
             log("  بيقيس: %s" % (candidate["title"][:60] or candidate["id"]))
             try:
-                path = mizan_net.fetch(candidate["url"], work, cookies=cookies)
+                path = mizan_net.fetch(candidate["url"], work, manual=False)
             except mizan_net.NetError as exc:
                 rejected.append((candidate, "fetch"))
                 failed_fetch.append((candidate["url"], str(exc)))
@@ -330,6 +337,8 @@ def _run_locked(config, cookies, log, today, measure):
             data["refs"].append(ref)
             added.append(ref)
             known.add(candidate["id"])
+            log("    اتضاف · %s · %s · %s"
+                % (ref["file"][:50], ref["source_url"], ref["name"]))
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -339,9 +348,15 @@ def _run_locked(config, cookies, log, today, measure):
     if not searches_ok and not added:
         # every search failed: this is not a refresh, so nothing on disk changes.
         log("  كل عمليات البحث فشلت — مفيش حاجة اتكتبت.")
+        log("  خلص: مفيش حاجة اتضافت · %d بحث فشل · المكتبة زي ما هي." % len(failed_search))
         return {"added": [], "rejected": rejected, "found": len(pool), "kept": len(kept),
                 "searches_ok": 0, "saved": False, "failed_search": failed_search,
                 "failed_fetch": failed_fetch}
+    if added:
+        log("  خلص: اتضاف %d · اتخطى %d · اتشاف %d." % (len(added), len(rejected), len(pool)))
+    else:
+        log("  خلص: مفيش حاجة جديدة اتضافت · اتشاف %d · اتخطى %d. المكتبة زي ما هي."
+            % (len(pool), len(rejected)))
     data["last_run"] = today.isoformat()
     data["config"] = {k: config[k] for k in ("niche", "min_views", "max_duration", "queries")}
     _save_merged(data)
