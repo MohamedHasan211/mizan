@@ -28,6 +28,7 @@ import sys
 import tempfile
 
 import mizan_advice
+import mizan_asr
 import mizan_autoupdate
 import mizan_discover
 import mizan_history
@@ -38,6 +39,7 @@ import mizan_refs
 import mizan_report
 import mizan_watch
 
+VERSION = "2.2"
 FILL = "·"
 
 for _stream in (sys.stdout, sys.stderr):
@@ -77,9 +79,59 @@ def show_metrics(metrics, only_groups=None):
             print(_dotted(label, _num(metrics.get(key), digits, unit)))
 
 
+def show_trace(metrics):
+    """Where the aggregates come from: every pause, every cut, every second."""
+    trace = metrics.get("trace") or {}
+    if not trace:
+        return
+    print("\n[فين بالظبط]")
+    pauses = trace.get("pauses") or []
+    if pauses:
+        print("  الوقفات (%d):" % len(pauses))
+        for item in pauses:
+            print("    من %s لـ %s ث  ·  %s ث" % (
+                _num(item["start"], 2), _num(item["end"], 2), _num(item["dur"], 2)))
+    else:
+        print("  الوقفات: مفيش وقفة ٠.٣ ث أو أكتر")
+    cuts = trace.get("cuts_at") or []
+    if cuts:
+        print("  القطعات في: %s" % " · ".join(_num(c, 2) for c in cuts))
+    else:
+        print("  القطعات: مفيش قطعة")
+    segments = metrics.get("transcript_segments") or []
+    if segments:
+        print("  الكلام المتفرّغ (%d سطر، من %s):" % (len(segments),
+                                                     metrics.get("asr_engine") or "نص"))
+        for item in segments[:12]:
+            print("    %s–%s ث  %s" % (_num(item[0], 2), _num(item[1], 2), item[2]))
+        if len(segments) > 12:
+            print("    ... و%d سطر كمان في التقرير" % (len(segments) - 12))
+    shots = trace.get("scenes") or []
+    if len(shots) > 1:
+        print("  المشاهد (%d):" % len(shots))
+        for shot in shots:
+            print("    #%d  %s–%s ث · %s ث · حركة %s · ثابت %s%% · كلام %s%%%s" % (
+                shot["index"], _num(shot["start"], 2), _num(shot["end"], 2),
+                _num(shot["duration_s"], 2), _num(shot["motion_mean"], 2),
+                _num(shot["static_pct"], 1), _num(shot["speech_pct"], 1),
+                (" · %d كلمة" % shot["words"]) if shot.get("words") else ""))
+    series = trace.get("motion_per_s") or []
+    if series:
+        low = min(series, key=lambda b: b["mean"])
+        high = max(series, key=lambda b: b["mean"])
+        print("  أهدأ ثانية: %s ث (حركة %s) · أحرك ثانية: %s ث (حركة %s)" % (
+            _num(low["t"], 1), _num(low["mean"], 2),
+            _num(high["t"], 1), _num(high["mean"], 2)))
+        if len(series) <= 30:
+            print("  الحركة كل ثانية: %s" % " · ".join(
+                "%s:%s" % (_num(b["t"], 0), _num(b["mean"], 1)) for b in series))
+        else:
+            print("  الحركة كل ثانية: %d ثانية، التفصيل في التقرير" % len(series))
+
+
 # ------------------------------------------------------------------ sources
 
-def _measure_url(url, cookies=None, limit=10, want=1, log=print):
+def _measure_url(url, cookies=None, limit=10, want=1, log=print, trace=True, asr=True):
     """Download, measure, delete. Returns a list of {title, site, url, metrics}."""
     items = mizan_net.expand(url, limit=limit, cookies=cookies)
     if want and len(items) > want:
@@ -91,7 +143,7 @@ def _measure_url(url, cookies=None, limit=10, want=1, log=print):
         try:
             log("  بينزّل: %s" % (item["title"] or item["id"]))
             path = mizan_net.fetch(item["url"], work, cookies=cookies)
-            metrics = mizan_metrics.measure(path)
+            metrics = mizan_metrics.measure(path, trace=trace, asr=asr, log=log)
             metrics["file"] = item["title"] or os.path.basename(path)
             metrics["source_url"] = item["url"]
             metrics["site"] = item["site"]
@@ -102,19 +154,20 @@ def _measure_url(url, cookies=None, limit=10, want=1, log=print):
     return out
 
 
-def _measure_any(target, cookies=None, limit=10, want=1, log=print):
+def _measure_any(target, cookies=None, limit=10, want=1, log=print, trace=True, asr=True):
     """One target in, a list of measurements out. Files, folders and links."""
     if mizan_net.is_url(target):
-        return _measure_url(target, cookies=cookies, limit=limit, want=want, log=log)
+        return _measure_url(target, cookies=cookies, limit=limit, want=want, log=log,
+                            trace=trace, asr=asr)
     if os.path.isdir(target):
         found = mizan_refs.videos_in(target)
         if not found:
             print("مفيش فيديوهات في الفولدر: %s" % target)
-        return [mizan_metrics.measure(path) for path in found]
+        return [mizan_metrics.measure(path, trace=trace, asr=asr) for path in found]
     if not os.path.isfile(target):
         print("مفيش ملف بالمسار ده: %s" % target)
         return []
-    return [mizan_metrics.measure(target)]
+    return [mizan_metrics.measure(target, trace=trace, asr=asr)]
 
 
 def cmd_analyze(args):
@@ -141,6 +194,7 @@ def cmd_analyze(args):
                 print(metrics["source_url"])
             print("=" * 60)
             show_metrics(metrics)
+            show_trace(metrics)
             gaps = mizan_metrics.missing(metrics)
             if gaps:
                 print("\nناقص:")
@@ -323,6 +377,11 @@ def cmd_report(args):
             os.startfile(out)                                  # noqa: S606
         else:
             subprocess.Popen(["xdg-open", out])                # noqa: S603,S607
+    return 0
+
+
+def cmd_version(args):
+    print("mizan %s" % VERSION)
     return 0
 
 
@@ -559,6 +618,7 @@ def cmd_library(args):
 def cmd_doctor(args):
     ok = True
     print("mizan doctor")
+    print("  النسخة: %s" % VERSION)
     print("  python: %s" % sys.version.split()[0])
     for name in (mizan_media.EXE, mizan_media.PEXE):
         try:
@@ -572,6 +632,18 @@ def cmd_doctor(args):
         print("  yt-dlp: %s — قراءة الروابط شغالة" % ytdlp)
     else:
         print("  yt-dlp: مش موجود — الملفات شغالة، الروابط لأ")
+    said = mizan_asr.status()
+    if said["ok"]:
+        print("  whisper: %s — عدد الكلمات شغال" % said["cli"])
+        print("    الموديل: %s" % said["model"])
+    else:
+        print("  whisper: مش موجود — عدد الكلمات مش مقاس")
+        print("    دورت في:")
+        for place in (said.get("places") or [said["fix"]]):
+            print("      %s" % place)
+        print("    وعلى PATH.")
+        print("    حط whisper-cli.exe والموديل (ggml-*.bin) في: %s" % said["fix"])
+        print("    أو حدّد المسار: set MIZAN_WHISPER=<مسار whisper-cli.exe>")
     print("  بيانات المراجع: %s" % mizan_refs.store_path())
     refs, per = mizan_refs.summary()
     print("  المراجع: %d فيديو من %d حساب" % (len(refs), len(per)))
@@ -1098,6 +1170,258 @@ def cmd_selftest(args):
                 else:
                     os.environ[key] = value
 
+        # calibration: a signal whose pauses we know exactly
+        tone = os.path.join(folder, "calib.mp4")
+        _ff(["-f", "lavfi", "-i", "sine=frequency=300:duration=3",
+             "-f", "lavfi", "-i", "color=c=black:s=240x426:d=3",
+             "-af", "volume='if(between(t,1,2),0,1)':eval=frame",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+             "-shortest", tone])
+        calib = mizan_metrics.measure(tone, trace=True)
+        cal_pauses = (calib.get("trace") or {}).get("pauses") or []
+        check("معايرة: الوقفة اللي حطيناها في الثانية ١–٢ بتتلقى بنفس التوقيت",
+              len(cal_pauses) == 1
+              and abs(cal_pauses[0]["start"] - 1.0) <= 0.12
+              and abs(cal_pauses[0]["end"] - 2.0) <= 0.12,
+              "pauses=%s" % cal_pauses)
+
+        # calibration 2: a cut we placed ourselves, and a still stretch we placed ourselves
+        cut_trace = (mizan_metrics.measure(made["cut"], trace=True).get("trace") or {})
+        cut_at = (cut_trace.get("cuts_at") or [None])[0]
+        check("معايرة: القطعة اللي حطيناها في ١.٥ ث بتتلقى في مكانها",
+              cut_at is not None and abs(cut_at - 1.5) <= 0.15, "cut_at=%s" % cut_at)
+
+        still_then_move = os.path.join(folder, "still-then-move.mp4")
+        _ff(["-f", "lavfi", "-i", "color=c=black:s=240x426:r=30:d=2",
+             "-f", "lavfi", "-i", "testsrc2=s=240x426:r=30:d=2",
+             "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0", "-c:v", "libx264",
+             "-pix_fmt", "yuv420p", still_then_move])
+        sm = mizan_metrics.measure(still_then_move, trace=True)
+        buckets = (sm.get("trace") or {}).get("motion_per_s") or []
+        first_half = [b["static_pct"] for b in buckets if b["t"] < 2.0]
+        second_half = [b["static_pct"] for b in buckets if b["t"] >= 2.0]
+        check("معايرة: الثبات في أول ثانيتين والحركة بعده بيتقاسوا صح",
+              first_half and second_half
+              and min(first_half) >= 90 and max(second_half) <= 10
+              and abs(sm["static_longest_s"] - 2.0) <= 0.2,
+              "static_first=%s static_second=%s longest=%s"
+              % (first_half, second_half, sm["static_longest_s"]))
+
+        loud = os.path.join(folder, "loud.mp4")
+        _ff(["-f", "lavfi", "-i", "sine=frequency=300:duration=3",
+             "-f", "lavfi", "-i", "color=c=black:s=240x426:d=3",
+             "-af", "loudnorm=I=-16:TP=-1.5:LRA=7",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+             "-shortest", loud])
+        loudness = mizan_metrics.measure(loud)
+        check("معايرة: مستوى الصوت المقصود -16 LUFS بيتقاس في نفس المكان",
+              loudness.get("lufs_i") is not None
+              and abs(float(loudness["lufs_i"]) + 16) <= 1.5,
+              "lufs=%s" % loudness.get("lufs_i"))
+
+        # scenes: every shot with its own length, motion and speech
+        shot_rows = (sm.get("trace") or {}).get("scenes") or []
+        check("مشاهد: القطعة بتقسم الفيديو مشهدين بالمدد الصح",
+              len(shot_rows) == 2
+              and abs(shot_rows[0]["duration_s"] - 2.0) <= 0.15
+              and abs(shot_rows[1]["duration_s"] - 2.0) <= 0.15,
+              "scenes=%s" % [s["duration_s"] for s in shot_rows])
+        check("مشاهد: الثابت والمتحرك بيتفصلوا في المشهد الصح",
+              len(shot_rows) == 2 and shot_rows[0]["static_pct"] >= 90
+              and shot_rows[1]["static_pct"] <= 10,
+              "static=%s" % [s["static_pct"] for s in shot_rows])
+        synthetic = {
+            "duration_s": 10.0,
+            "trace": {"cuts_at": [4.0],
+                      "speech_spans": [[0.0, 4.0], [4.0, 10.0]],
+                      "motion_per_s": [{"t": float(i), "mean": 1.0, "p95": 1.0,
+                                        "static_pct": 0.0} for i in range(10)]},
+            "transcript_segments": [[0.0, 3.0, "كلمة كلمة"],
+                                    [3.5, 5.0, "كلمة كلمة كلمة"]],
+        }
+        split = mizan_metrics.scenes(synthetic)
+        check("مشاهد: السطر اللي بيقطع مشهدين مبيتحسبش مرتين",
+              [row["words"] for row in split] == [2, 3]
+              and sum(row["words"] for row in split) == 5,
+              "words=%s" % [row["words"] for row in split])
+        one_shot = (mizan_metrics.measure(made["speech"], trace=True).get("trace") or {}).get("scenes") or []
+        check("مشاهد: فيديو من غير قطعات = مشهد واحد فيه الكلام كله",
+              len(one_shot) == 1 and one_shot[0]["speech_pct"] > 40,
+              "scenes=%s" % one_shot)
+
+        # traceability: every aggregate number has a place inside the video
+        trace_env = os.environ.get("MIZAN_DATA")
+        try:
+            os.environ["MIZAN_DATA"] = os.path.join(folder, "trace-store")
+            traced = mizan_metrics.measure(made["speech"], trace=True)
+            tr = traced.get("trace") or {}
+            cut_trace = (mizan_metrics.measure(made["cut"], trace=True).get("trace") or {})
+            check("تتبع: كل وقفة لها بداية ونهاية",
+                  len(tr.get("pauses") or []) == traced["pause_count"]
+                  and all("start" in p and "end" in p for p in tr.get("pauses") or []),
+                  "pauses=%s count=%s" % (len(tr.get("pauses") or []), traced["pause_count"]))
+            check("تتبع: القطعات بتوقيتاتها",
+                  len(cut_trace.get("cuts_at") or []) == 1,
+                  "cuts_at=%s" % (cut_trace.get("cuts_at"),))
+            check("تتبع: الحركة بالثانية",
+                  abs(len(tr.get("motion_per_s") or []) - traced["duration_s"]) <= 1,
+                  "buckets=%s dur=%s" % (len(tr.get("motion_per_s") or []), traced["duration_s"]))
+            page = mizan_report.build(traced, mizan_refs.compare(traced, {"refs": []}), 0, [],
+                                      [], None, strengths=[], strengths_note="نص")
+            check("تتبع: التقرير بيقول كل رقم فين",
+                  "فين بالظبط" in page and "الوقفة" in page
+                  and ("القطعات في" in page or "مفيش قطعة" in page),
+                  "len=%d" % len(page))
+            mizan_refs.add([made["cut"]], label="@t", log=lambda *a, **k: None)
+            kept = mizan_refs.load()["refs"]
+            check("تتبع: المراجع مش بتخزن سيريال الثانية",
+                  bool(kept) and all("trace" not in (r.get("metrics") or {}) for r in kept),
+                  "refs=%d" % len(kept))
+        finally:
+            if trace_env is None:
+                os.environ.pop("MIZAN_DATA", None)
+            else:
+                os.environ["MIZAN_DATA"] = trace_env
+
+        # words: the local engine, or an honest "not measured"
+        import mizan_asr
+        asr_env = {key: os.environ.get(key) for key in
+                   ("MIZAN_DATA", "MIZAN_WHISPER", "MIZAN_WHISPER_MODEL")}
+        try:
+            os.environ["MIZAN_DATA"] = os.path.join(folder, "asr")
+            fake_whisper = os.path.join(folder, "fake-whisper.py")
+            with open(fake_whisper, "w", encoding="utf-8") as fh:
+                fh.write(chr(10).join([
+                    "import sys",
+                    "args = sys.argv[1:]",
+                    "base = None",
+                    "for i, a in enumerate(args):",
+                    "    if a == '-of':",
+                    "        base = args[i + 1]",
+                    "lines = [('00:00:00,000', '00:00:02,500', 'كلمة كلمة كلمة'),",
+                    "         ('00:00:03,300', '00:00:05,100', 'كلمة كلمة'),",
+                    "         ('00:00:05,900', '00:00:07,400', 'كلمة')]",
+                    "out = []",
+                    "for n, (a, b, t) in enumerate(lines, 1):",
+                    "    out.append('%d' % n + chr(10) + a + ' --> ' + b + chr(10) + t + chr(10))",
+                    "open(base + '.srt', 'w', encoding='utf-8').write(chr(10).join(out))",
+                    "",
+                ]))
+            fake_model = os.path.join(folder, "ggml-base.bin")
+            with open(fake_model, "wb") as fh:
+                fh.write(b"\x00" * 16)
+            os.environ["MIZAN_WHISPER"] = fake_whisper
+            os.environ["MIZAN_WHISPER_MODEL"] = fake_model
+
+            said = mizan_metrics.measure(made["syll"], asr=True, trace=True)
+            check("كلمات: بتتجاب من المحرك المحلي وتتوقّت",
+                  said.get("words") == 6 and said.get("words_source") == "whisper"
+                  and len(said.get("transcript_segments") or []) == 3,
+                  "words=%s source=%s" % (said.get("words"), said.get("words_source")))
+            check("كلمات: كلمة/ثانية بتتحسب من الكلام",
+                  said.get("words_per_s") == round(6 / said["speech_s"], 2)
+                  and said.get("wpm_speech"),
+                  "per_s=%s wpm=%s" % (said.get("words_per_s"), said.get("wpm_speech")))
+            again = mizan_asr.transcribe(made["syll"])
+            check("كلمات: التفريغ بيتخزن ومبيتعادش", again.get("cached") is True, "")
+
+            os.environ["MIZAN_DATA"] = os.path.join(folder, "asr-bare")
+            saved_find = mizan_asr.find_cli
+            mizan_asr.find_cli = lambda: (None, ["/nope/whisper-cli.exe"])
+            try:
+                bare = mizan_metrics.measure(made["syll"], asr=True)
+                gaps = mizan_metrics.missing(bare)
+            finally:
+                mizan_asr.find_cli = saved_find
+            check("كلمات: من غير محرك بتقول مش مقاس مش رقم مخترع",
+                  bare.get("words") is None and bare.get("words_per_s") is None
+                  and any("مش مقاس" in gap for gap in gaps),
+                  "words=%s" % bare.get("words"))
+            # a whisper build with different flags: one retry, then it lands
+            picky = os.path.join(folder, "picky-whisper.py")
+            counter = os.path.join(folder, "picky-count.txt")
+            with open(picky, "w", encoding="utf-8") as fh:
+                fh.write(chr(10).join([
+                    "import sys, os",
+                    "args = sys.argv[1:]",
+                    "path = " + repr(counter),
+                    "count = int(open(path).read()) if os.path.isfile(path) else 0",
+                    "open(path, 'w').write(str(count + 1))",
+                    "base = args[args.index('-of') + 1]",
+                    "lang = args[args.index('-l') + 1] if '-l' in args else ''",
+                    "if lang != 'auto':",
+                    "    sys.stderr.write('unknown argument: -l ar')",
+                    "    sys.exit(1)",
+                    "open(base + '.srt', 'w', encoding='utf-8').write(",
+                    "    '1' + chr(10) + '00:00:00,000 --> 00:00:01,000' + chr(10) + 'كلمة' + chr(10))",
+                    "",
+                ]))
+            os.environ["MIZAN_WHISPER"] = picky
+            os.environ["MIZAN_DATA"] = os.path.join(folder, "asr-retry")
+            retried = mizan_asr.transcribe(made["syll"])
+            tries = 0
+            if os.path.isfile(counter):
+                with open(counter, encoding="utf-8") as fh:
+                    tries = int(fh.read().strip() or 0)
+            check("كلمات: إصدار مختلف بيتعاد مرة تانية وينجح",
+                  retried.get("words") == 1 and tries == 2, "tries=%s" % tries)
+
+            broken = os.path.join(folder, "broken-whisper.py")
+            with open(broken, "w", encoding="utf-8") as fh:
+                fh.write(chr(10).join([
+                    "import sys",
+                    "sys.stderr.write('error: failed to load model')",
+                    "sys.exit(2)",
+                    "",
+                ]))
+            os.environ["MIZAN_WHISPER"] = broken
+            os.environ["MIZAN_DATA"] = os.path.join(folder, "asr-broken")
+            message = ""
+            try:
+                mizan_asr.transcribe(made["syll"])
+            except RuntimeError as exc:
+                message = str(exc)
+            check("كلمات: لو المحرك فشل الرسالة فيها كلامه هو",
+                  "failed to load model" in message, message[:70])
+
+            # a Rakza install next door: the engine is shared, not copied
+            rakza_base = os.path.join(folder, "rakza-side")
+            rakza_tool = os.path.join(rakza_base, "mizan")
+            rakza_cli_dir = os.path.join(rakza_base, "Rakza", "resources", "app",
+                                         "vendor", "whisper")
+            os.makedirs(rakza_tool, exist_ok=True)
+            os.makedirs(os.path.join(rakza_cli_dir, "models"), exist_ok=True)
+            rakza_cli = os.path.join(rakza_cli_dir, "whisper-cli.exe")
+            with open(rakza_cli, "wb") as fh:
+                fh.write(b"\x00" * 8)
+            rakza_model = os.path.join(rakza_cli_dir, "models", "ggml-small.bin")
+            with open(rakza_model, "wb") as fh:
+                fh.write(b"\x00" * 8)
+            os.environ.pop("MIZAN_WHISPER", None)
+            os.environ.pop("MIZAN_WHISPER_MODEL", None)
+            saved_tool_dir = mizan_asr.tool_dir
+            mizan_asr.tool_dir = lambda: rakza_tool
+            try:
+                found_cli, _tried = mizan_asr.find_cli()
+                found_model = mizan_asr.find_model(found_cli)
+            finally:
+                mizan_asr.tool_dir = saved_tool_dir
+            check("كلمات: بيلاقي محرك Rakza اللي جنبه بدل ما ياخد نسخة",
+                  found_cli == rakza_cli and found_model == rakza_model,
+                  "cli=%s" % (found_cli,))
+
+            page = mizan_report.build(said, mizan_refs.compare(said, {"refs": []}), 0, [],
+                                      [], None, strengths=[], strengths_note="نص")
+            check("تقرير: الكلام المتفرّغ بتوقيتاته",
+                  "الكلام المتفرّغ" in page and "كلمة كلمة كلمة" in page
+                  and "2.50" in page, "len=%d" % len(page))
+        finally:
+            for key, value in asr_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
         # links
         check("رابط: بيتميز عن المسار", mizan_net.is_url("https://x.com/a")
               and not mizan_net.is_url("C:\\a.mp4"), "")
@@ -1160,6 +1484,8 @@ def main(argv):
     p.add_argument("--cookies")
     p.add_argument("--limit", type=int, default=10)
     p.add_argument("--all-items", action="store_true")
+    p.add_argument("--no-asr", action="store_true")
+    p.add_argument("--lang", default="ar")
     p.set_defaults(func=cmd_analyze)
 
     p = subs.add_parser("refs")
@@ -1222,6 +1548,9 @@ def main(argv):
 
     p = subs.add_parser("library")
     p.set_defaults(func=cmd_library)
+
+    p = subs.add_parser("version")
+    p.set_defaults(func=cmd_version)
 
     p = subs.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
