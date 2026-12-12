@@ -31,6 +31,7 @@ import mizan_advice
 import mizan_asr
 import mizan_autoupdate
 import mizan_discover
+import mizan_handoff
 import mizan_history
 import mizan_launcher
 import mizan_metrics
@@ -40,7 +41,7 @@ import mizan_refs
 import mizan_report
 import mizan_watch
 
-VERSION = "2.6"
+VERSION = "2.7"
 FILL = "·"
 
 for _stream in (sys.stdout, sys.stderr):
@@ -348,6 +349,7 @@ def cmd_compare(args):
 
 
 def cmd_report(args):
+    """فيديو واحد داخل، ملف أرقام واحد خارج — يتسلّم للي بيعمل المونتاج."""
     try:
         metrics = _one_measurement(args, args.video)
     except mizan_net.NetError as exc:
@@ -359,25 +361,38 @@ def cmd_report(args):
     refs, per = mizan_refs.summary()
     mode = mizan_refs.verdict_mode(len(refs))
     lines, note = mizan_advice.build(metrics, rows, mode)
-    good, good_note = mizan_advice.strengths(rows, mode)
-    past = mizan_history.load()["videos"]
-    own = mizan_history.own_rows(metrics, past)
-    counts, total = mizan_history.recurring()
-    repeat = mizan_advice.recurring(lines, counts, total)
-    page = mizan_report.build(metrics, rows, len(refs), sorted(per), lines, note,
-                              strengths=good, strengths_note=good_note, own_rows=own,
-                              recurring=repeat, history_count=len(past))
     mizan_history.add(metrics, rows, lines,
                       file_id=os.path.abspath(args.video) if os.path.isfile(args.video)
                       else metrics.get("file"))
-    out = args.out or (os.path.splitext(os.path.basename(args.video))[0] + "-mizan.html")
-    mizan_report.write(out, page)
-    print("التقرير: %s" % os.path.abspath(out))
+
+    if args.html:
+        good, good_note = mizan_advice.strengths(rows, mode)
+        past = mizan_history.load()["videos"]
+        own = mizan_history.own_rows(metrics, past)
+        counts, total = mizan_history.recurring()
+        repeat = mizan_advice.recurring(lines, counts, total)
+        page = mizan_report.build(metrics, rows, len(refs), sorted(per), lines, note,
+                                  strengths=good, strengths_note=good_note, own_rows=own,
+                                  recurring=repeat, history_count=len(past))
+        out = args.out or (os.path.splitext(os.path.basename(args.video))[0] + "-mizan.html")
+        mizan_report.write(out, page)
+        print("التقرير: %s" % os.path.abspath(out))
+        if args.open:
+            if os.name == "nt":
+                os.startfile(out)                              # noqa: S606
+            else:
+                subprocess.Popen(["xdg-open", out])            # noqa: S603,S607
+        return 0
+
+    command = mizan_handoff.command_line(sys.argv[1:] or ["report", args.video])
+    text, payload = mizan_handoff.build(metrics, rows, refs, per, lines, note,
+                                        command, VERSION)
+    md_path, json_path = mizan_handoff.paths_for(args.video, args.out)
+    mizan_handoff.write(md_path, json_path, text, payload)
+    print("التقرير: %s" % os.path.abspath(md_path))
+    print("الأرقام: %s" % os.path.abspath(json_path))
     if args.open:
-        if os.name == "nt":
-            os.startfile(out)                                  # noqa: S606
-        else:
-            subprocess.Popen(["xdg-open", out])                # noqa: S603,S607
+        print("  (--open بيشتغل مع --html؛ الملفين اللي فوق مفتوحين من أي برنامج)")
     return 0
 
 
@@ -1504,6 +1519,47 @@ def cmd_selftest(args):
             check("تقرير: الكلام المتفرّغ بتوقيتاته",
                   "الكلام المتفرّغ" in page and "كلمة كلمة كلمة" in page
                   and "2.50" in page, "len=%d" % len(page))
+
+            # تقرير الملف: ماركداون + JSON، والاتنين بيتقروا بعد الكتابة
+            hand_rows = mizan_refs.compare(said)
+            h_text, h_payload = mizan_handoff.build(
+                said, hand_rows, [], {}, [], "مفيش مراجع", 'mizan report "v.mp4"', VERSION)
+            check("تقرير ملف: محور لكل قياس في الكاتالوج",
+                  len(h_payload["axes"]) == len(mizan_metrics.CATALOGUE)
+                  and h_payload["measured_count"] + h_payload["not_measured_count"]
+                  == len(mizan_metrics.CATALOGUE),
+                  "axes=%d" % len(h_payload["axes"]))
+            check("تقرير ملف: مفيش رقم مخترع مكان رقم مش موجود",
+                  "None" not in h_text and "nan" not in h_text
+                  and all(axis["value"] is not None
+                          for axis in h_payload["axes"] if axis["measured"]),
+                  "")
+            check("تقرير ملف: من غير مراجع بيقول مفيش مراجع",
+                  "مفيش فيديوهات مرجعية مسجلة" in h_text
+                  and "مفيش مراجع" in h_text, "")
+            bare_text, bare_payload = mizan_handoff.build(
+                {"file": "x.mp4", "has_audio": False}, [], [], {}, [], "مفيش مراجع",
+                "mizan report x.mp4", VERSION)
+            gaps = [a for a in bare_payload["axes"] if not a["measured"]]
+            check("تقرير ملف: المحور اللي مش مقاس بيقول السبب",
+                  len(gaps) == len(mizan_metrics.CATALOGUE)
+                  and all(a["reason"].strip() for a in gaps)
+                  and "مش مقاس" in bare_text,
+                  "gaps=%d" % len(gaps))
+            md_path, json_path = mizan_handoff.paths_for(made["syll"])
+            mizan_handoff.write(md_path, json_path, h_text, h_payload)
+            with open(json_path, encoding="utf-8") as fh:
+                back = json.load(fh)
+            with open(md_path, encoding="utf-8") as fh:
+                first_line = fh.readline().strip()
+            check("تقرير ملف: الملفين بيتكتبوا وبيتقرروا صح",
+                  os.path.isfile(md_path) and os.path.isfile(json_path)
+                  and md_path.endswith("syll-mizan.md")
+                  and json_path.endswith("syll-mizan.json")
+                  and first_line.startswith("# ميزان: syll.mp4")
+                  and back["measured_count"] == h_payload["measured_count"]
+                  and back["axes"][0]["value"] == h_payload["axes"][0]["value"],
+                  first_line[:40])
         finally:
             for key, value in asr_env.items():
                 if value is None:
@@ -1657,6 +1713,7 @@ def main(argv):
     p = subs.add_parser("report")
     p.add_argument("video")
     p.add_argument("--out")
+    p.add_argument("--html", action="store_true")
     p.add_argument("--open", action="store_true")
     p.add_argument("--transcript")
     p.add_argument("--words", type=int)
