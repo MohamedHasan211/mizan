@@ -8,6 +8,7 @@ import os
 import shutil
 import tempfile
 
+import mizan_asr
 import mizan_audio
 import mizan_media
 
@@ -43,6 +44,7 @@ CATALOGUE = [
     ("max_pause_s", "أطول وقفة", "ث", "الوقفات", 2),
     ("syllables", "المقاطع المقدّرة", "مقطع", "الإيقاع", 0),
     ("syllables_per_s", "مقاطع/ثانية (تقديري)", "مقطع/ث", "الإيقاع", 2),
+    ("words_per_s", "كلمات/ثانية", "كلمة/ث", "الإيقاع", 2),
     ("words", "عدد الكلمات", "كلمة", "الإيقاع", 0),
     ("wpm_speech", "كلمات/دقيقة (وقت الكلام)", "ك/د", "الإيقاع", 0),
     ("wpm_total", "كلمات/دقيقة (طول الفيديو)", "ك/د", "الإيقاع", 0),
@@ -122,7 +124,70 @@ def find_transcript(video_path):
     return None
 
 
-def measure(video_path, transcript=None, words=None, verbose=False):
+def _trace(diffs, scores, frame_s):
+    """Where each aggregate number comes from: per second, and per cut."""
+    trace = {}
+    if diffs and frame_s:
+        step = max(1, int(round(1.0 / frame_s)))
+        buckets = []
+        for i in range(0, len(diffs), step):
+            chunk = diffs[i:i + step]
+            ordered = sorted(chunk)
+            buckets.append({
+                "t": round(i * frame_s, 1),
+                "mean": round(sum(chunk) / len(chunk), 2),
+                "p95": round(ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))], 2),
+                "static_pct": round(100.0 * sum(1 for v in chunk if v <= STATIC_FRAME)
+                                    / len(chunk), 1),
+            })
+        trace["motion_per_s"] = buckets
+    if scores and frame_s:
+        trace["cuts_at"] = [round(i * frame_s, 2) for i, v in enumerate(scores)
+                            if v >= CUT_THRESHOLD]
+    return trace
+
+
+def scenes(metrics):
+    """One row per shot: where it starts and ends, and what happens inside it."""
+    trace = metrics.get("trace") or {}
+    duration = float(metrics.get("duration_s") or 0)
+    cuts = [c for c in (trace.get("cuts_at") or []) if 0 < c < duration]
+    spans = trace.get("speech_spans") or []
+    buckets = trace.get("motion_per_s") or []
+    segments = metrics.get("transcript_segments") or []
+    bounds = [0.0] + sorted(cuts) + [duration]
+    out = []
+    for index in range(len(bounds) - 1):
+        start, end = bounds[index], bounds[index + 1]
+        if end - start <= 0.05:
+            continue
+        # a bucket belongs to the scene its middle falls in, so a cut through a
+        # one-second bucket does not colour the scene before it
+        inside = [b for b in buckets if start <= b["t"] + 0.5 < end]
+        if not inside:
+            inside = [b for b in buckets if start <= b["t"] < end]
+        motion = round(sum(b["mean"] for b in inside) / len(inside), 2) if inside else 0.0
+        static = round(sum(b["static_pct"] for b in inside) / len(inside), 1) if inside else 0.0
+        speech = sum(max(0.0, min(end, e) - max(start, a)) for a, e in spans)
+        # a line belongs to the scene its middle falls in, so a line crossing a
+        # cut is not counted twice
+        words = sum(mizan_asr.count_words(text) for a, e, text in segments
+                    if start <= (a + e) / 2.0 < end)
+        out.append({
+            "index": len(out) + 1,
+            "start": round(start, 2),
+            "end": round(end, 2),
+            "duration_s": round(end - start, 2),
+            "motion_mean": motion,
+            "static_pct": static,
+            "speech_pct": round(100.0 * speech / (end - start), 1) if end > start else 0.0,
+            "words": words,
+        })
+    return out
+
+
+def measure(video_path, transcript=None, words=None, verbose=False, trace=False,
+            asr=False, language="ar", log=None):
     """Measure one video end to end. Returns a flat dict of numbers."""
     info = mizan_media.probe(video_path)
     result = dict(info)
@@ -144,11 +209,18 @@ def measure(video_path, transcript=None, words=None, verbose=False):
         cuts = sum(1 for s in scores if s >= CUT_THRESHOLD)
         result.update(_motion_metrics(diffs, info["duration_s"], cuts))
         result["scene_peak"] = round(max(scores), 3) if scores else 0.0
+        frame_s = (info["duration_s"] / len(diffs)) if diffs else 0.0
+        if trace:
+            result["trace"] = _trace(diffs, scores, frame_s)
 
         if info["has_audio"]:
             wav = mizan_media.decode_pcm(video_path)
             try:
-                result.update(mizan_audio.analyse(wav))
+                audio = mizan_audio.analyse(wav, trace=trace)
+                audio_trace = audio.pop("trace", None)
+                result.update(audio)
+                if trace and audio_trace:
+                    result.setdefault("trace", {}).update(audio_trace)
             finally:
                 if os.path.exists(wav):
                     os.unlink(wav)
@@ -157,14 +229,34 @@ def measure(video_path, transcript=None, words=None, verbose=False):
 
     transcript = transcript or find_transcript(video_path)
     count = words
+    source = "given" if words else None
     if count is None and transcript:
         count = _count_words(transcript)
+        source = "file"
+    if count is None and asr and info["has_audio"]:
+        # words come from the local engine or they do not come at all.
+        try:
+            said = mizan_asr.transcribe(video_path, language=language, log=log)
+            count = said["words"]
+            source = "whisper"
+            result["transcript_segments"] = said["segments"]
+            result["asr_engine"] = said["engine"]
+            if trace:
+                result.setdefault("trace", {})["words_per_s"] = mizan_asr.word_series(
+                    said["segments"])
+        except Exception as exc:                                  # noqa: BLE001
+            result["asr_note"] = str(exc)
     result["words"] = count
+    result["words_source"] = source
+    if trace and result.get("trace"):
+        result["trace"]["scenes"] = scenes(result)
     if count:
         speech_min = (result.get("speech_s") or 0) / 60.0
         total_min = (info["duration_s"] or 0) / 60.0
         result["wpm_speech"] = round(count / speech_min) if speech_min else None
         result["wpm_total"] = round(count / total_min) if total_min else None
+        speech_s = result.get("speech_s") or 0
+        result["words_per_s"] = round(count / speech_s, 2) if speech_s else None
     result["transcript"] = transcript
     return result
 
@@ -173,7 +265,19 @@ def missing(metrics):
     """What this video could not tell us, in plain Arabic."""
     gaps = []
     if metrics.get("words") is None:
-        gaps.append("عدد الكلمات: محتاج نص (srt/vtt/txt جانب الفيديو، أو --transcript، أو --words).")
+        note = metrics.get("asr_note")
+        if note:
+            state = mizan_asr.status()
+            places = state.get("places") or [state.get("fix")]
+            where = places[0]
+            if len(places) > 1:
+                where += " أو في Rakza: %s" % places[1]
+            gaps.append("عدد الكلمات: مش مقاس — %s حط whisper-cli.exe والموديل "
+                        "(ggml-*.bin) في %s، أو حدّد المسار في MIZAN_WHISPER."
+                        % (note, where))
+        else:
+            gaps.append("عدد الكلمات: مش مقاس — محتاج نص (srt/vtt/txt جانب الفيديو، "
+                        "أو --transcript، أو --words)، أو whisper على الجهاز.")
     if not metrics.get("has_audio"):
         gaps.append("الملف من غير صوت، فكل أرقام الكلام والوقفات مش موجودة.")
     return gaps
