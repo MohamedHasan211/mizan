@@ -202,7 +202,7 @@ def measure(video_path, transcript=None, words=None, verbose=False, trace=False,
     if info["has_audio"]:
         result.update(mizan_media.loudness(video_path))
 
-    workdir = tempfile.mkdtemp(prefix="mizan-")
+    workdir = mizan_media.work_dir("mizan-")
     try:
         diffs = mizan_media.motion(video_path, workdir)
         scores = mizan_media.scene_scores(video_path, workdir)
