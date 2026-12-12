@@ -91,6 +91,10 @@ ul{margin:6px 0;padding-inline-start:20px}
 li{margin:4px 0}
 .kv{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;color:var(--muted)}
 .kv b{color:var(--ink);direction:ltr;unicode-bidi:isolate}
+.strip{display:flex;align-items:flex-end;gap:2px;height:72px;margin:8px 0 4px}
+.strip .mb{flex:1 1 auto;min-width:2px;display:block;border-radius:2px 2px 0 0}
+.cells{display:flex;gap:1px;margin:8px 0 4px}
+.cells span{flex:1 1 auto;height:18px;border-radius:2px;min-width:2px}
 </style></head><body><div class="wrap">""")
     add('<h1><span class="fname">%s</span></h1>' % html.escape(metrics.get("file", "")))
     add('<div class="kv"><span>المدة <b>%s ث</b></span><span>الأبعاد <b>%d×%d</b></span>'
@@ -171,6 +175,85 @@ li{margin:4px 0}
     elif advice_note:
         add('<p>%s</p>' % html.escape(advice_note))
     add("</div>")
+
+    trace = metrics.get("trace") or {}
+    if trace:
+        add('<h2>فين بالظبط</h2><div class="card">')
+        add('<p class="note">كل رقم فوق له مكان في الفيديو. ده المكان: كل وقفة ببدايتها ونهايتها، '
+            'كل قطعة في أي ثانية، والحركة ثانية بثانية.</p>')
+        spans = trace.get("speech_spans") or []
+        duration = float(metrics.get("duration_s") or 0)
+        if spans and duration:
+            step = 0.5 if duration <= 120 else max(1.0, duration / 120.0)
+            cells = []
+            count = int(duration / step) + 1
+            for i in range(count):
+                t0 = i * step
+                t1 = min(duration, t0 + step)
+                talking = any(a < t1 and b > t0 for a, b in spans)
+                cells.append('<span style="background:%s" title="%s–%s ث · %s"></span>'
+                             % ("#1f7a4d" if talking else "#e5e7eb",
+                                _fmt(t0, 1), _fmt(t1, 1), "كلام" if talking else "سكوت"))
+            add('<div class="note">الكلام والسكوت: الأخضر كلام، الرمادي سكوت (كل مربع %s ث)</div>' % _fmt(step, 1))
+            add('<div class="cells">%s</div>' % "".join(cells))
+        series = trace.get("motion_per_s") or []
+        if series:
+            top = max(b["mean"] for b in series) or 1.0
+            bars = []
+            for b in series:
+                height = max(3, int(round(100.0 * b["mean"] / top)))
+                color = "#cbd5e1" if b["static_pct"] >= 50 else "#1f7a4d"
+                bars.append('<span class="mb" style="height:%d%%;background:%s" '
+                            'title="%s ث · حركة %s · فريمات ثابتة %s%%"></span>'
+                            % (height, color, _fmt(b["t"], 1), _fmt(b["mean"], 2),
+                               _fmt(b["static_pct"], 0)))
+            add('<div class="note" style="margin-top:14px">الحركة كل ثانية '
+                '(كل عمود = ثانية، الأعلى = حركة أكتر)</div>')
+            add('<div class="strip">%s</div>' % "".join(bars))
+        pauses = trace.get("pauses") or []
+        if pauses:
+            add('<table style="margin-top:14px"><thead><tr><th>الوقفة</th><th>من (ث)</th>'
+                '<th>لـ (ث)</th><th>المدة (ث)</th></tr></thead><tbody>')
+            for index, item in enumerate(pauses, 1):
+                add('<tr><td>%d</td><td class="num">%s</td><td class="num">%s</td>'
+                    '<td class="num">%s</td></tr>'
+                    % (index, _fmt(item["start"], 2), _fmt(item["end"], 2),
+                       _fmt(item["dur"], 2)))
+            add("</tbody></table>")
+        else:
+            add('<p>مفيش وقفة ٠.٣ ث أو أكتر.</p>')
+        shots = trace.get("scenes") or []
+        if len(shots) > 1:
+            add('<p style="margin-top:14px"><b>المشاهد</b> <span class="note">'
+                '(كل مشهد بين قطعتين)</span></p>')
+            add('<table><thead><tr><th>#</th><th>من (ث)</th><th>لـ (ث)</th><th>المدة (ث)</th>'
+                '<th>الحركة</th><th>فريمات ثابتة</th><th>كلام</th><th>كلمات</th>'
+                '</tr></thead><tbody>')
+            for shot in shots:
+                add('<tr><td>%d</td><td class="num">%s</td><td class="num">%s</td>'
+                    '<td class="num">%s</td><td class="num">%s</td><td class="num">%s%%</td>'
+                    '<td class="num">%s%%</td><td class="num">%s</td></tr>'
+                    % (shot["index"], _fmt(shot["start"], 2), _fmt(shot["end"], 2),
+                       _fmt(shot["duration_s"], 2), _fmt(shot["motion_mean"], 2),
+                       _fmt(shot["static_pct"], 1), _fmt(shot["speech_pct"], 1),
+                       shot.get("words") or 0))
+            add("</tbody></table>")
+        segments = metrics.get("transcript_segments") or []
+        if segments:
+            add('<p style="margin-top:14px"><b>الكلام المتفرّغ</b> <span class="note">'
+                '(من %s، محلي)</span></p>' % html.escape(metrics.get("asr_engine") or "نص"))
+            add('<table><thead><tr><th>من (ث)</th><th>لـ (ث)</th><th>الكلام</th></tr></thead><tbody>')
+            for item in segments:
+                add('<tr><td class="num">%s</td><td class="num">%s</td><td>%s</td></tr>'
+                    % (_fmt(item[0], 2), _fmt(item[1], 2), html.escape(str(item[2]))))
+            add("</tbody></table>")
+        cuts = trace.get("cuts_at") or []
+        if cuts:
+            add('<p>القطعات في: <b class="note" style="direction:ltr;unicode-bidi:embed">%s</b> ثانية</p>'
+                % " · ".join(_fmt(c, 2) for c in cuts))
+        else:
+            add('<p>مفيش قطعة في الفيديو كله.</p>')
+        add("</div>")
 
     if strengths is not None:
         add('<h2>المميزات</h2><div class="card">')
