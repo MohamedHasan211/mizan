@@ -71,7 +71,8 @@ mizan discover                                      مكتبة المراجع ب
 mizan refs add "D:\refs\@account" --name @account   أو مراجع بإيدك (فولدر/ملفات/لينكات)
 mizan refs list                                     المراجع المسجلة
 mizan compare "D:\video.mp4"                        أرقامك مقابل المراجع
-mizan report  "D:\video.mp4" --open                 تقرير HTML بيتفتح لوحده
+mizan report  "D:\video.mp4"                        ملف أرقام جانب الفيديو (md + json)
+mizan report  "D:\video.mp4" --html --open           تقرير HTML بيتفتح لوحده
 mizan analyze "D:\video.mp4"                        أرقام الفيديو لوحده
 mizan analyze "D:\videos" --csv numbers.csv          فولدر كامل في جدول CSV
 mizan selftest                                      فحص الأداة نفسها
@@ -140,6 +141,17 @@ mizan autostart disable    يوقف المراقب
 mizan autostart enable     يرجّعه
 mizan watch --once         لفة واحدة بإيدك (للتجربة)
 ```
+
+## ملف الأرقام اللي بيتسلّم
+
+`mizan report "D:\video.mp4"` بيكتب ملفين جانب الفيديو:
+
+- `video-mizan.md` — ملف واحد يتقرا من غير شرح: اسم الملف ومده والأمر اللي اتشغّل،
+  وبعدين كل محور في سطر: الرقم ومعناه. اللي مش مقاس مكتوب جنبه **مش مقاس** والسبب.
+  وبعده «اللي محتاج تعديل» مرتّب من أكبر فرق لأصغر فرق، وبعده المقارنة بالمراجع.
+- `video-mizan.json` — نفس الأرقام لبرنامج يقراها بعدين.
+
+مفيش توصية في الكلام أو الأفكار: القياس بيقيس، والقرار في المونتاج قرار اللي بيعدّل.
 
 ## التقرير بيقول المشكلات والمميزات
 
@@ -232,6 +244,7 @@ mizan doctor                           بيقول المحرك موجود ولا
 - `mizan_metrics.py` — القياس الكامل وجدول الأسماء والوحدات
 - `mizan_refs.py` — المراجع والمقارنة (الوسيط والمدى)
 - `mizan_report.py` — تقرير HTML ملف واحد
+- `mizan_handoff.py` — ملف الأرقام اللي بيتسلّم (md + json)
 - `mizan_advice.py` — التوصية: بتحسب الفرق عن مدى المراجع، ومبتقولش حكم بكلمة
 - `mizan_net.py` — الروابط: تمييز اللينك عن المسار، اسم الحساب، التحميل بـyt-dlp
 - `mizan_discover.py` — الاكتشاف: البحث والفلترة وبناء المكتبة وتحديثها
