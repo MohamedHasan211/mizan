@@ -1,4 +1,4 @@
-# mizan install -- أمر واحد، ومفيش خطوة يدوية بعده.
+﻿# mizan install -- أمر واحد، ومفيش خطوة يدوية بعده.
 #
 # اللي بيعمله بالترتيب، ومش بيعمل غيره:
 #   1. يتأكد إن بايثون موجود (ولو مش موجود بيجيبه بـ winget).
@@ -26,17 +26,60 @@ $ErrorActionPreference = "Stop"
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
 $ProgressPreference = "SilentlyContinue"
 
+# العربي في ويندوز PowerShell 5.1: الكونسول على كود بيدج قديم بيطبع رموز غريبة،
+# والبايثون بيكتب UTF-8 فالسطور العربية بتطلع مش مقروءة. بنحوّل الكونسول
+# لـUTF-8 طول السكربت، وبنرجّعه زي ما كان في الآخر.
+$script:MizanOldEncoding = $null
+function Enable-Utf8Console {
+    try {
+        $script:MizanOldEncoding = [Console]::OutputEncoding
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    } catch { }
+    $env:PYTHONIOENCODING = "utf-8"
+    $env:PYTHONUTF8 = "1"
+    try { $global:OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
+}
+function Restore-Console {
+    if ($script:MizanOldEncoding) {
+        try { [Console]::OutputEncoding = $script:MizanOldEncoding } catch { }
+        $script:MizanOldEncoding = $null
+    }
+}
+Enable-Utf8Console
+trap { Restore-Console; throw }
+
+# أي برنامج خارجي بيكتب على stderr (سيرفر الفحص الذاتي، schtasks، ffmpeg) بيتحوّل
+# لخطأ قاتل مع ErrorActionPreference=Stop، فالتنصيب يموت بعد ما نجح. الهيلبر ده
+# بياخد المخرجات كنص عادي وبيرجّع السطور وكود الخروج.
+function Invoke-Program($exe, $arguments) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $lines = @()
+    $code = 0
+    try {
+        $lines = @(& $exe @arguments 2>&1 | ForEach-Object { "$_" })
+        $code = $LASTEXITCODE
+    } catch {
+        $lines = @("$($_.Exception.Message)")
+        $code = 1
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    return @{ lines = $lines; code = $code }
+}
+
 function Say($text) { Write-Host $text }
 function Fail($text, $hint) {
     Write-Host ""
     Write-Host "فشل: $text" -ForegroundColor Red
     if ($hint) { Write-Host $hint -ForegroundColor Yellow }
+    Restore-Console
     throw "mizan install: $text"
 }
 function Test-Python($exe) {
     try {
-        $out = & $exe -c "import sys;print(sys.version_info[0])" 2>&1
-        return ($LASTEXITCODE -eq 0 -and "$out".Trim() -eq "3")
+        $got = Invoke-Program $exe @("-c", "import sys;print(sys.version_info[0])")
+        return ($got.code -eq 0 -and ($got.lines -join "").Trim() -eq "3")
     } catch { return $false }
 }
 
@@ -98,6 +141,7 @@ function Copy-Tool($source) {
 
 $here = $null
 try { if ($MyInvocation.MyCommand.Path) { $here = Split-Path -Parent $MyInvocation.MyCommand.Path } } catch { }
+$script:IsFile = [bool]$here
 
 $copied = 0
 if ($here -and (Test-Path (Join-Path $here "mizan.py"))) {
@@ -202,8 +246,9 @@ if (Test-Path $ytdlp) {
 
 if (Test-Path $ytdlp) {
     try {
-        $ver = & $ytdlp --version 2>&1
-        if ($LASTEXITCODE -eq 0 -and "$ver".Trim()) { Say "  yt-dlp: بيشتغل ($("$ver".Trim()))" }
+        $ver = Invoke-Program $ytdlp @("--version")
+        $verText = ($ver.lines -join " ").Trim()
+        if ($ver.code -eq 0 -and $verText) { Say "  yt-dlp: بيشتغل ($verText)" }
         else { Say "  yt-dlp: الملف موجود بس مش بيشتغل. الملفات شغالة، قراءة الروابط لأ." }
     } catch {
         Say "  yt-dlp: الملف موجود بس مش بيشتغل. الملفات شغالة، قراءة الروابط لأ."
@@ -214,18 +259,25 @@ if (Test-Path $ytdlp) {
 Say ""
 Say "  بيفحص نفسه..."
 Push-Location $Path
-$doctor = & $python (Join-Path $Path "mizan.py") doctor 2>&1
-$doctor | ForEach-Object { Write-Host "    $_" }
-$test = & $python (Join-Path $Path "mizan.py") selftest 2>&1
-$test | ForEach-Object { Write-Host "    $_" }
-$code = $LASTEXITCODE
+$doctor = Invoke-Program $python @((Join-Path $Path "mizan.py"), "doctor")
+$doctor.lines | ForEach-Object { Write-Host "    $_" }
+$test = Invoke-Program $python @((Join-Path $Path "mizan.py"), "selftest")
+$test.lines | ForEach-Object { Write-Host "    $_" }
 Pop-Location
-$selfTestFailed = $false
-if ($code -ne 0) {
-    $selfTestFailed = $true
+$selfTestFailed = ($test.code -ne 0)
+if ($selfTestFailed) {
     Say ""
     Say "  تحذير: الفحص الذاتي فشل على الجهاز ده." -ForegroundColor Yellow
-    Say "  الملفات اتركبت وهتشتغل، بس القياس مش مضمون. السطر اللي فوق فيه السبب." -ForegroundColor Yellow
+    $failed = @($test.lines | Where-Object { $_ -match '✗' })
+    if ($failed.Count -gt 0) {
+        Say "  اللي فشل:"
+        $failed | ForEach-Object { Say "    $($_ -replace '^\s*✗\s*', '')" }
+    } else {
+        $last = ""
+        if ($test.lines.Count -gt 0) { $last = $test.lines[$test.lines.Count - 1] }
+        Say "  مفيش سطر فشل واضح. آخر سطر: $last"
+    }
+    Say "  الملفات اتركبت وهتشتغل، بس القياس مش مضمون." -ForegroundColor Yellow
 }
 
 # ---------------------------------------------------------------- 5. PATH
@@ -253,9 +305,9 @@ Repair-Batch (Join-Path $Path "run.bat")
 $launcherOk = $false
 Push-Location $Path
 try {
-    $made = & $python (Join-Path $Path "mizan.py") launcher --path $Path --python $python 2>&1
-    $made | ForEach-Object { Write-Host "    $_" }
-    $launcherOk = ($LASTEXITCODE -eq 0)
+    $made = Invoke-Program $python @((Join-Path $Path "mizan.py"), "launcher", "--path", $Path, "--python", $python)
+    $made.lines | ForEach-Object { Write-Host "    $_" }
+    $launcherOk = ($made.code -eq 0)
 } catch {
     Say "  تحذير: مش قادر أكتب الأمر mizan: $($_.Exception.Message)" -ForegroundColor Yellow
 } finally {
@@ -281,17 +333,17 @@ if ($NoPath) {
 # ---------------------------------------------------------------- 6. التحديث التلقائي
 # الجدولة آخر حاجة، ومحاوطة: لو فشلت، التنصيب بيكمل. الملفات اللي اتركبت أهم.
 try {
-    $auto = & $python (Join-Path $Path "mizan.py") autoupdate enable 2>&1
-    $auto | ForEach-Object { Write-Host "    $_" }
-    if ($LASTEXITCODE -ne 0) { Say "  الملفات اتركبت، التحديث التلقائي لأ." }
+    $auto = Invoke-Program $python @((Join-Path $Path "mizan.py"), "autoupdate", "enable")
+    $auto.lines | ForEach-Object { Write-Host "    $_" }
+    if ($auto.code -ne 0) { Say "  الملفات اتركبت، التحديث التلقائي لأ." }
 } catch {
     Say "  الملفات اتركبت، التحديث التلقائي لأ."
 }
 
 try {
-    $watch = & $python (Join-Path $Path "mizan.py") autostart enable 2>&1
-    $watch | ForEach-Object { Write-Host "    $_" }
-    if ($LASTEXITCODE -ne 0) { Say "  الملفات اتركبت، التشغيل الدايم لأ." }
+    $watch = Invoke-Program $python @((Join-Path $Path "mizan.py"), "autostart", "enable")
+    $watch.lines | ForEach-Object { Write-Host "    $_" }
+    if ($watch.code -ne 0) { Say "  الملفات اتركبت، التشغيل الدايم لأ." }
 } catch {
     Say "  الملفات اتركبت، التشغيل الدايم لأ."
 }
@@ -327,9 +379,11 @@ Say "  mizan autostart status                    (المراقب شغال ولا
 Say ""
 Say "فولدرك: $Path\inbox"
 Say "  حط فيه أي فيديو، والتقرير بيفتح لوحده. مفيش أمر يتكتب."
+Restore-Console
 if ($selfTestFailed) {
     Say ""
     Say "الفحص الذاتي فشل — ابعت آخر ٥ سطور من اللي فوق."
-    exit 1
+    if ($script:IsFile) { exit 1 }
+    return
 }
-exit 0
+if ($script:IsFile) { exit 0 }
