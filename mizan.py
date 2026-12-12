@@ -40,7 +40,7 @@ import mizan_refs
 import mizan_report
 import mizan_watch
 
-VERSION = "2.4"
+VERSION = "2.5"
 FILL = "·"
 
 for _stream in (sys.stdout, sys.stderr):
@@ -1517,7 +1517,10 @@ def cmd_selftest(args):
         import http.server
         import socketserver
         import threading
-        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=folder)
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+        handler = functools.partial(Quiet, directory=folder)
         httpd = socketserver.TCPServer(("127.0.0.1", 0), handler)
         port = httpd.server_address[1]
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -1551,8 +1554,14 @@ def cmd_selftest(args):
               and b"\n" in raw, "CRLF=%d" % raw.count(b"\r\n"))
         check("أمر mizan: مسار بايثون كامل ومقتبس",
               ('"%s"' % fake_py) in raw.decode("ascii"), "")
+        shim_lines = raw.decode("ascii").rstrip().splitlines()
         check("أمر mizan: بينادي mizan.py بالمعاملات",
-              raw.decode("ascii").rstrip().splitlines()[-1].endswith("%*"), "")
+              any(line.endswith("%*") for line in shim_lines), "")
+        check("أمر mizan: بيرجّع كود الخروج",
+              shim_lines[-1].lower().startswith("exit /b"), shim_lines[-1][:40])
+        check("أمر mizan: بيحوّل الكونسول UTF-8 ويرجّعه",
+              any("chcp 65001" in line for line in shim_lines)
+              and any("chcp %MIZAN_OLDCP%" in line for line in shim_lines), "")
         check("أمر mizan: مفيش كود بايثون جوه الملف",
               "import " not in raw.decode("ascii") and "def " not in raw.decode("ascii"), "")
         broken = os.path.join(launch_dir, "broken.cmd")
